@@ -1,0 +1,388 @@
+"""命令行入口：fengniao <command> ..."""
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import shutil
+import sys
+import time
+
+from . import __version__
+from .gphoto import Camera, GPhotoError, have_ffmpeg, ffmpeg_bin
+from . import presets, util, exposure, timelapse, video, stack
+
+HOME_OUT = os.path.expanduser("~/Pictures/风鸟摄影")
+
+
+def _need_cam(cam: Camera):
+    cams = cam.detect()
+    if not cams:
+        print("✗ 没检测到相机。检查：USB 数据线（不是充电线）、相机开机、机身通信设置=PTP、"
+              "退出图像捕捉/EOS Utility。跑 `fengniao doctor` 看详细诊断。")
+        sys.exit(2)
+    return cams
+
+
+def cmd_detect(cam, args):
+    cams = cam.detect()
+    if not cams:
+        print("未检测到相机")
+        return 1
+    for c in cams:
+        print(f"在线: {c['model']}  {c['port']}")
+    return 0
+
+
+def cmd_info(cam, args):
+    cams = _need_cam(cam)
+    print(f"型号: {cams[0]['model']}  端口: {cams[0]['port']}")
+    info = cam.summary()
+    for k, v in info.items():
+        print(f"{k}: {v}")
+    for name in ("shutterspeed", "aperture", "iso", "autoexposuremode", "exposurecompensation",
+                 "whitebalance", "imagequality", "storagespace", "batterylevel"):
+        key = cam.find_key(name)
+        if not key:
+            continue
+        try:
+            cv = cam.get_config(key)
+            print(f"{name}: {cv.current}")
+        except GPhotoError:
+            pass
+    return 0
+
+
+def cmd_list(cam, args):
+    _need_cam(cam)
+    paths = cam.list_config()
+    if args.filter:
+        paths = [p for p in paths if args.filter.lower() in p.lower()]
+    for p in paths:
+        print(p)
+    print(f"\n共 {len(paths)} 项")
+    return 0
+
+
+def cmd_get(cam, args):
+    _need_cam(cam)
+    key = cam.find_key(args.name) or args.name
+    cv = cam.get_config(key)
+    print(f"Label: {cv.label}\nType: {cv.type}\nCurrent: {cv.current}")
+    if args.choices:
+        for i, lab in cv.choices.items():
+            print(f"Choice: {i} {lab}")
+    return 0
+
+
+def cmd_set(cam, args):
+    _need_cam(cam)
+    key = cam.find_key(args.name) or args.name
+    cv = cam.get_config(key)
+    value = args.value
+    labels = {str(l) for l in cv.choices.values()}
+    if cv.choices and args.value not in labels:
+        if args.value.isdigit() and int(args.value) in cv.choices:
+            value = cv.choices[int(args.value)]  # 明确给编号（且不是某个标签）才按编号取
+        else:
+            choice = presets.resolve_choice(args.kind or "auto", args.value, cv.choices)
+            if choice:
+                value = choice
+    if not cam.set_config(key, value):
+        print(f"✗ 写入失败: {key}={value}")
+        return 1
+    check = cam.get_config(key).current
+    ok = str(check) == str(value) or not cv.choices
+    print(f"{key} = {value}" + ("" if ok else f"  (回读: {check})"))
+    return 0 if ok else 1
+
+
+def cmd_preset(cam, args):
+    if args.list:
+        for name, spec in presets.SCENES.items():
+            desc = ", ".join(f"{k}={v}" for k, v in spec.items() if k != "notes")
+            print(f"{name}: {desc}")
+        return 0
+    if not args.scene:
+        print("场景: " + " | ".join(presets.SCENES))
+        return 1
+    _need_cam(cam)
+    applied, skipped = presets.apply_preset(cam, args.scene, dry_run=args.dry_run)
+    for note in presets.SCENES[args.scene].get("notes", []):
+        print(f"提示: {note}")
+    if skipped:
+        print("跳过: " + "; ".join(f"{k}({why})" for k, why in skipped))
+    return 0 if applied else 1
+
+
+def cmd_shoot(cam, args):
+    _need_cam(cam)
+    outdir = args.out or os.path.join(HOME_OUT, time.strftime("%Y-%m-%d"))
+    os.makedirs(outdir, exist_ok=True)
+    ok = 0
+    for i in range(args.count):
+        name = f"IMG_{time.strftime('%Y%m%d_%H%M%S')}_{i + 1}"
+        try:
+            files = cam.capture(os.path.join(outdir, name + ".%C"), download=not args.no_download)
+            ok += 1
+            for f in files:
+                print(f"OK {f}  ({os.path.getsize(f) / 1e6:.1f}MB)")
+            if not files:
+                print(f"OK 已拍（未下载）第 {i + 1} 张")
+        except GPhotoError as e:
+            print(f"✗ 第 {i + 1} 张失败: {e}")
+            break
+        if i + 1 < args.count:
+            time.sleep(args.interval)
+    return 0 if ok else 1
+
+
+def cmd_preview(cam, args):
+    _need_cam(cam)
+    path = args.file or os.path.join(HOME_OUT, time.strftime("preview_%H%M%S.jpg"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    got = cam.preview(path)
+    if got:
+        print(f"预览: {got} ({os.path.getsize(got) / 1e3:.0f}KB)")
+        return 0
+    print("✗ 预览失败（实时取景需要机身支持 PTP 取景）")
+    return 1
+
+
+def cmd_auto(cam, args):
+    _need_cam(cam)
+    r = exposure.auto_expose(cam, target=args.target, iters=args.iters, keep_dir=args.out)
+    return 0 if r["file"] else 1
+
+
+def cmd_timelapse(cam, args):
+    _need_cam(cam)
+    outdir = args.out or os.path.join(HOME_OUT, "timelapse", time.strftime("%Y%m%d_%H%M%S"))
+    s = timelapse.run(cam, outdir, interval=args.interval, count=args.count, duration=args.duration,
+                      until=args.until, card=args.card, resume=not args.no_resume,
+                      adapt_every=args.adapt, target=args.target, retries=args.retries)
+    return 0 if s["ok"] else 1
+
+
+def cmd_bulb(cam, args):
+    """BULB 长曝光（佳能 EOS 走 eosremoterelease 按下/松开）。"""
+    _need_cam(cam)
+    rel = cam.find_key("eosremoterelease")
+    if not rel:
+        print("✗ 这台相机没暴露 eosremoterelease，BULB 只能机身手动（或改长曝降噪/用短门连拍堆栈）")
+        return 1
+    cam.set_config(rel, "Press Full")
+    print(f"BULB 曝光 {args.seconds}s …")
+    time.sleep(args.seconds)
+    cam.set_config(rel, "Release Full")
+    print("已松开快门")
+    if args.download:
+        outdir = args.out or os.path.expanduser(HOME_OUT)
+        os.makedirs(outdir, exist_ok=True)
+        name = os.path.join(outdir, f"bulb_{time.strftime('%Y%m%d_%H%M%S')}.%C")
+        p = cam.run("--get-last-image", name, timeout=180)
+        print(p[1].strip()[:200] if p[1].strip() else "已取回最后一张")
+    return 0
+
+
+def cmd_video(cam, args):
+    try:
+        video.make_video(args.dir, fps=args.fps, out=args.out, target_seconds=args.target_seconds,
+                         height=args.height, crf=args.crf, deflicker=args.deflicker)
+    except RuntimeError as e:
+        print(f"✗ {e}")
+        return 1
+    return 0
+
+
+def cmd_gif(cam, args):
+    try:
+        video.make_gif(args.dir, fps=args.fps, width=args.width, out=args.out)
+    except RuntimeError as e:
+        print(f"✗ {e}")
+        return 1
+    return 0
+
+
+def cmd_stack(cam, args):
+    try:
+        if args.mode == "trails":
+            stack.stack_trails(args.dir, out=args.out, max_width=args.max_width)
+        elif args.mode == "stars":
+            stack.stack_stars(args.dir, out=args.out, max_width=args.max_width)
+        else:
+            stack.deflicker_frames(args.dir, outdir=args.out)
+    except RuntimeError as e:
+        print(f"✗ {e}")
+        return 1
+    return 0
+
+
+def cmd_doctor(cam, args):
+    print("== 环境 ==")
+    print(f"系统: {platform.system()} {platform.release()}   Python {platform.python_version()}")
+    problems = []
+    try:
+        print(f"gphoto2: {cam.version()}  ({shutil.which(cam.binary) or cam.binary})")
+    except GPhotoError as e:
+        print(f"gphoto2: ✗ {e}")
+        problems.append("装 gphoto2（brew install gphoto2 / apt install gphoto2）")
+    print(f"ffmpeg: {'✓ ' + ffmpeg_bin() if have_ffmpeg() else '✗ 未安装（延时出片需要）'}")
+    if not have_ffmpeg():
+        problems.append("装 ffmpeg（brew install ffmpeg / apt install ffmpeg）")
+    try:
+        from PIL import Image  # noqa: F401
+        print("Pillow: ✓")
+    except ImportError:
+        print("Pillow: ✗（闭环测光/堆栈需要）")
+        problems.append("pip install Pillow（或 pip install numpy 加速堆栈）")
+    try:
+        import numpy  # noqa: F401
+        print("numpy: ✓")
+    except ImportError:
+        print("numpy: 未装（可选，装了堆栈快很多）")
+
+    print("\n== 相机 ==")
+    cams = cam.detect()
+    if cams:
+        for c in cams:
+            print(f"✓ {c['model']}  {c['port']}")
+        try:
+            info = cam.summary()
+            for k in ("serial_number", "battery_level"):
+                if k in info:
+                    print(f"  {k}: {info[k]}")
+        except GPhotoError:
+            pass
+    else:
+        print("✗ gphoto2 没看到相机（系统层 USB 有没有认到：见下面）")
+        problems.append("接 USB 数据线、开机、机身通信设置改 PTP、退出图像捕捉/EOS Utility/照片")
+
+    sysname = platform.system()
+    if sysname == "Darwin":
+        import subprocess
+        ioreg = subprocess.run(["ioreg", "-p", "IOUSB", "-l", "-w0"], capture_output=True, text=True).stdout
+        cand = [l for l in ioreg.splitlines() if "0x4a9" in l or "Canon" in l]
+        print("\n== USB 层（macOS ioreg，佳能 VID 0x04a9）==")
+        print("✓ 系统看到了佳能设备" if cand else "✗ 系统层没看到佳能设备（换线/换口/相机没开机）")
+        if not cand:
+            problems.append("换一根 USB 数据线/换个口；确认相机开机")
+        ps = subprocess.run(["pgrep", "-lf", "PTPCamera|Image Capture|EOS Utility|Photos"], capture_output=True, text=True).stdout.strip()
+        if ps:
+            print("⚠ 有进程可能抢占相机:\n" + ps)
+            problems.append("退出『图像捕捉』『照片』『EOS Utility』（或 `killall PTPCamera`）")
+    print("\n== 结论 ==")
+    if problems:
+        print("需要处理：")
+        for i, p in enumerate(problems, 1):
+            print(f"  {i}. {p}")
+        return 1
+    print("环境与相机就绪 ✓")
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="fengniao", description="风鸟摄影 — 老单反 + AI 智能体")
+    p.add_argument("--version", action="version", version=f"fengniao {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("detect", help="检测相机").set_defaults(func=cmd_detect)
+    sub.add_parser("info", help="相机型号/电量/当前参数").set_defaults(func=cmd_info)
+
+    pl = sub.add_parser("list", help="列出可调参数")
+    pl.add_argument("filter", nargs="?")
+    pl.set_defaults(func=cmd_list)
+
+    pg = sub.add_parser("get", help="读参数")
+    pg.add_argument("name")
+    pg.add_argument("--choices", action="store_true")
+    pg.set_defaults(func=cmd_get)
+
+    ps = sub.add_parser("set", help="写参数")
+    ps.add_argument("name")
+    ps.add_argument("value")
+    ps.add_argument("--kind", default=None, help="shutter|aperture|iso|ec|mode|wb（用于把 5.6 匹配成标签）")
+    ps.set_defaults(func=cmd_set)
+
+    pp = sub.add_parser("preset", help="场景预设")
+    pp.add_argument("scene", nargs="?")
+    pp.add_argument("--list", action="store_true")
+    pp.add_argument("--dry-run", action="store_true")
+    pp.set_defaults(func=cmd_preset)
+
+    psh = sub.add_parser("shoot", help="拍摄")
+    psh.add_argument("count", nargs="?", type=int, default=1)
+    psh.add_argument("--out")
+    psh.add_argument("--interval", type=float, default=1.0)
+    psh.add_argument("--no-download", action="store_true")
+    psh.set_defaults(func=cmd_shoot)
+
+    ppr = sub.add_parser("preview", help="实时取景预览")
+    ppr.add_argument("file", nargs="?")
+    ppr.set_defaults(func=cmd_preview)
+
+    pa = sub.add_parser("auto", help="闭环自动测光")
+    pa.add_argument("--target", type=float, default=0.45)
+    pa.add_argument("--iters", type=int, default=5)
+    pa.add_argument("--out")
+    pa.set_defaults(func=cmd_auto)
+
+    pt = sub.add_parser("timelapse", help="延时摄影")
+    pt.add_argument("interval", type=float)
+    pt.add_argument("count", nargs="?", type=int)
+    pt.add_argument("--duration", type=float, help="总时长（秒），自动算张数")
+    pt.add_argument("--until", help="拍到几点，如 18:30 或 +90（分钟）")
+    pt.add_argument("--out")
+    pt.add_argument("--card", action="store_true", help="只拍不下载（速度快）")
+    pt.add_argument("--no-resume", action="store_true", help="忽略已有帧，重新编号")
+    pt.add_argument("--adapt", type=int, default=0, help="每 N 帧重跑一次自动测光（渐变光）")
+    pt.add_argument("--target", type=float, default=0.45)
+    pt.add_argument("--retries", type=int, default=3)
+    pt.set_defaults(func=cmd_timelapse)
+
+    pb = sub.add_parser("bulb", help="BULB 长曝光（佳能 EOS）")
+    pb.add_argument("seconds", type=float)
+    pb.add_argument("--out")
+    pb.add_argument("--no-download", dest="download", action="store_false")
+    pb.set_defaults(func=cmd_bulb, download=True)
+
+    pv = sub.add_parser("video", help="帧目录 -> mp4")
+    pv.add_argument("dir")
+    pv.add_argument("--fps", type=float)
+    pv.add_argument("--target-seconds", type=float, help="按目标成片时长自动算 fps")
+    pv.add_argument("--height", type=int, default=1080)
+    pv.add_argument("--crf", type=int, default=18)
+    pv.add_argument("--deflicker", action="store_true", help="ffmpeg 去闪烁（渐变光）")
+    pv.add_argument("--out")
+    pv.set_defaults(func=cmd_video)
+
+    gif_p = sub.add_parser("gif", help="帧目录 -> gif")
+    gif_p.add_argument("dir")
+    gif_p.add_argument("--fps", type=float, default=12)
+    gif_p.add_argument("--width", type=int, default=640)
+    gif_p.add_argument("--out")
+    gif_p.set_defaults(func=cmd_gif)
+
+    pst = sub.add_parser("stack", help="后期堆栈")
+    pst.add_argument("mode", choices=["trails", "stars", "deflicker"])
+    pst.add_argument("dir")
+    pst.add_argument("--out")
+    pst.add_argument("--max-width", type=int, default=3000)
+    pst.set_defaults(func=cmd_stack)
+
+    sub.add_parser("doctor", help="环境+相机诊断").set_defaults(func=cmd_doctor)
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cam = Camera()
+    try:
+        return args.func(cam, args) or 0
+    except GPhotoError as e:
+        print(f"✗ {e}")
+        return 2
+    except KeyboardInterrupt:
+        print("\n已中断")
+        return 130

@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""离线测试：用 tests/mock_gphoto2.py 冒充相机，覆盖 CLI / 预设 / 闭环测光 / 延时 / 合成 / 堆栈。
+
+运行：python3 -m unittest discover -s tests -v
+需要：Pillow、ffmpeg（缺 ffmpeg 时视频类用例自动跳过）
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+MOCK = os.path.join(ROOT, "tests", "mock_gphoto2.py")
+
+from fengniao import exposure, presets, stack, timelapse, util, video  # noqa: E402
+from fengniao.gphoto import Camera  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="fengniao_test_")
+        self.state = os.path.join(self.tmp, "state.json")
+        os.environ["MOCK_GPHOTO_STATE"] = self.state
+        os.environ["MOCK_ONLINE"] = "1"
+        os.environ["FENGNIAO_GPHOTO2"] = MOCK
+        self.cam = Camera(binary=MOCK)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cli(self, *args):
+        """以子进程方式跑 CLI，返回 (rc, 输出)。"""
+        env = os.environ.copy()
+        env["PYTHONPATH"] = ROOT
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "fengniao"), *args],
+                           capture_output=True, text=True, env=env, timeout=120)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+class TestUtil(unittest.TestCase):
+    def test_parse_seconds(self):
+        self.assertAlmostEqual(util.parse_seconds("1/125"), 1 / 125)
+        self.assertEqual(util.parse_seconds("2.5s"), 2.5)
+        self.assertEqual(util.parse_seconds("20"), 20.0)
+        self.assertIsNone(util.parse_seconds("BULB"))
+
+    def test_parse_ev(self):
+        self.assertAlmostEqual(util.parse_ev("+1 1/3"), 1.3333, places=3)
+        self.assertAlmostEqual(util.parse_ev("-2/3"), -0.6667, places=3)
+        self.assertEqual(util.parse_ev("0"), 0.0)
+
+    def test_parse_number(self):
+        self.assertEqual(util.parse_number("f/5.6"), 5.6)
+        self.assertEqual(util.parse_number("ISO 400"), 400)
+
+    def test_resolve_choice(self):
+        ch = {0: "P", 1: "TV", 2: "AV", 3: "Manual"}
+        self.assertEqual(presets.resolve_choice("mode", "M", ch), "Manual")
+        self.assertEqual(presets.resolve_choice("mode", "Av", ch), "AV")
+        ch2 = {0: "1/60", 1: "1/125", 2: "1/250"}
+        self.assertEqual(presets.resolve_choice("shutter", "1/125", ch2), "1/125")
+        self.assertIsNone(presets.resolve_choice("shutter", "30", ch2))
+        ch3 = {0: "5.6", 1: "8", 2: "11"}
+        self.assertEqual(presets.resolve_choice("aperture", 8, ch3), "8")
+        ec = {0: "0", 1: "+1", 2: "+1 1/3", 3: "+2"}
+        self.assertEqual(presets.resolve_choice("ec", 1.3, ec), "+1 1/3")
+
+
+class TestCamera(Base):
+    def test_detect(self):
+        cams = self.cam.detect()
+        self.assertEqual(len(cams), 1)
+        self.assertIn("5D Mark II", cams[0]["model"])
+        self.assertTrue(cams[0]["port"].startswith("usb:"))
+
+    def test_offline(self):
+        os.environ["MOCK_ONLINE"] = "0"
+        self.assertEqual(self.cam.detect(), [])
+
+    def test_get_set_roundtrip(self):
+        key = self.cam.find_key("aperture")
+        self.assertTrue(self.cam.set_config(key, "8"))
+        self.assertEqual(self.cam.get_config(key).current, "8")
+
+    def test_summary(self):
+        info = self.cam.summary()
+        self.assertEqual(info.get("model"), "Canon EOS 5D Mark II")
+        self.assertEqual(info.get("battery_level"), "87%")
+
+    def test_capture_download(self):
+        out = os.path.join(self.tmp, "cap.%C")
+        files = self.cam.capture(out)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".jpg"))
+        self.assertGreater(os.path.getsize(files[0]), 100)
+
+    def test_preview(self):
+        f = self.cam.preview(os.path.join(self.tmp, "p.jpg"))
+        self.assertTrue(os.path.exists(f))
+
+
+class TestPresets(Base):
+    def test_apply_all_scenes(self):
+        for scene in presets.SCENES:
+            applied, skipped = presets.apply_preset(self.cam, scene, log=lambda *a: None)
+            self.assertTrue(applied, f"{scene} 应用了 0 项")
+
+    def test_moon_values(self):
+        presets.apply_preset(self.cam, "moon", log=lambda *a: None)
+        st = self.cam.get_config
+        self.assertEqual(st("/main/capturesettings/shutterspeed").current, "1/125")
+        self.assertEqual(st("/main/capturesettings/aperture").current, "8")
+        self.assertEqual(st("/main/capturesettings/iso").current, "200")
+        self.assertEqual(st("/main/capturesettings/autoexposuremode").current, "Manual")
+
+    def test_snow_ec(self):
+        presets.apply_preset(self.cam, "snow", log=lambda *a: None)
+        self.assertEqual(self.cam.get_config("/main/capturesettings/exposurecompensation").current, "+1 1/3")
+
+    def test_unknown_scene(self):
+        with self.assertRaises(KeyError):
+            presets.apply_preset(self.cam, "nope", log=lambda *a: None)
+
+
+class TestAutoExposure(Base):
+    def test_converges_from_dark(self):
+        self.cam.set_config("/main/capturesettings/shutterspeed", "1/2000")
+        self.cam.set_config("/main/capturesettings/aperture", "8")
+        r = exposure.auto_expose(self.cam, target=0.45, iters=6, log=lambda *a: None,
+                                 keep_dir=os.path.join(self.tmp, "auto"))
+        self.assertTrue(r["converged"], r)
+        self.assertTrue(os.path.exists(r["file"]))
+        med = r["stats"]["median"]
+        self.assertLess(abs(med - 0.45), 0.2)
+
+    def test_converges_from_bright(self):
+        self.cam.set_config("/main/capturesettings/shutterspeed", "1")
+        self.cam.set_config("/main/capturesettings/iso", "3200")
+        r = exposure.auto_expose(self.cam, target=0.45, iters=6, log=lambda *a: None,
+                                 keep_dir=os.path.join(self.tmp, "auto"))
+        self.assertTrue(r["converged"], r)
+        self.assertLess(r["stats"]["clip_hi"], 0.05)
+
+    def test_cli_auto(self):
+        rc, out = self.cli("auto", "--out", os.path.join(self.tmp, "a"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("成片", out)
+
+
+class TestTimelapse(Base):
+    def test_frames_and_resume(self):
+        d = os.path.join(self.tmp, "tl")
+        s = timelapse.run(self.cam, d, interval=0.05, count=3, log=lambda *a: None)
+        self.assertEqual(s["ok"], 3)
+        self.assertEqual(len(timelapse.frames_in(d)), 3)
+        self.assertEqual(timelapse.last_index(d), 3)
+        s2 = timelapse.run(self.cam, d, interval=0.05, count=2, log=lambda *a: None)
+        self.assertEqual(s2["ok"], 2)
+        self.assertEqual(len(timelapse.frames_in(d)), 5)
+        self.assertEqual(timelapse.last_index(d), 5)
+
+    def test_card_mode_no_files(self):
+        d = os.path.join(self.tmp, "card")
+        s = timelapse.run(self.cam, d, interval=0.05, count=2, card=True, log=lambda *a: None)
+        self.assertEqual(s["ok"], 2)
+        self.assertEqual(len(timelapse.frames_in(d)), 0)
+
+    def test_adapt_runs(self):
+        d = os.path.join(self.tmp, "adapt")
+        self.cam.set_config("/main/capturesettings/shutterspeed", "1/1000")
+        logs = []
+        s = timelapse.run(self.cam, d, interval=0.05, count=3, adapt_every=2, log=logs.append)
+        self.assertEqual(s["ok"], 3)
+        self.assertTrue(any("自适应" in l for l in logs), logs)
+
+    def test_parse_until(self):
+        self.assertAlmostEqual(timelapse.parse_until("+1"), 60, delta=2)
+        self.assertGreater(timelapse.parse_until("23:59"), 0)
+
+    def test_retry_on_failure(self):
+        # 让 mock 第一次失败：ONLINE=0 时 capture 抛错；随后恢复
+        os.environ["MOCK_ONLINE"] = "0"
+        d = os.path.join(self.tmp, "retry")
+        s = timelapse.run(self.cam, d, interval=0.05, count=1, retries=1, log=lambda *a: None)
+        self.assertEqual(s["ok"], 0)
+        self.assertEqual(s["fail"], 1)
+
+
+class TestVideo(Base):
+    def _make_frames(self, n=4):
+        from PIL import Image
+        d = os.path.join(self.tmp, "frames")
+        os.makedirs(d, exist_ok=True)
+        for i in range(1, n + 1):
+            Image.new("RGB", (320, 181), (i * 40, 50, 90)).save(os.path.join(d, f"frame_{i:05d}.jpg"))
+        return d
+
+    @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
+    def test_video(self):
+        d = self._make_frames(4)
+        r = video.make_video(d, fps=2, log=lambda *a: None)
+        self.assertTrue(os.path.exists(r["file"]))
+        self.assertGreater(os.path.getsize(r["file"]), 500)
+        self.assertGreater(r["duration"], 1.0)
+
+    @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
+    def test_video_target_seconds(self):
+        d = self._make_frames(10)
+        r = video.make_video(d, target_seconds=5, log=lambda *a: None)
+        self.assertAlmostEqual(r["fps"], 2.0, places=1)
+
+    @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
+    def test_gif(self):
+        d = self._make_frames(3)
+        r = video.make_gif(d, fps=2, width=160, log=lambda *a: None)
+        self.assertTrue(os.path.exists(r["file"]))
+
+    @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
+    def test_cli_video_and_gif(self):
+        d = self._make_frames(3)
+        rc, out = self.cli("video", d, "--fps", "2")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.cli("gif", d, "--fps", "2", "--width", "120")
+        self.assertEqual(rc, 0, out)
+
+
+class TestStack(Base):
+    def _frames(self, values):
+        from PIL import Image
+        d = os.path.join(self.tmp, "sf")
+        os.makedirs(d, exist_ok=True)
+        for i, v in enumerate(values, 1):
+            Image.new("RGB", (64, 48), (v, v, v)).save(os.path.join(d, f"frame_{i:05d}.jpg"))
+        return d
+
+    def test_trails_max(self):
+        d = self._frames([10, 120, 40])
+        r = stack.stack_trails(d, log=lambda *a: None)
+        from PIL import Image
+        px = Image.open(r["file"]).convert("L").getpixel((10, 10))
+        self.assertGreater(px, 100)  # max 取到最亮那帧
+
+    def test_stars_mean(self):
+        d = self._frames([100, 100, 100])
+        r = stack.stack_stars(d, log=lambda *a: None)
+        from PIL import Image
+        px = Image.open(r["file"]).convert("L").getpixel((10, 10))
+        self.assertAlmostEqual(px, 100, delta=6)
+
+    def test_deflicker(self):
+        d = self._frames([80, 160, 80])
+        r = stack.deflicker_frames(d, log=lambda *a: None)
+        from PIL import Image
+        vals = [Image.open(os.path.join(r["outdir"], n)).convert("L").getpixel((5, 5))
+                for n in sorted(os.listdir(r["outdir"]))]
+        self.assertLess(max(vals) - min(vals), 60)
+
+
+class TestCLI(Base):
+    def test_detect(self):
+        rc, out = self.cli("detect")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("5D Mark II", out)
+
+    def test_preset_cli(self):
+        rc, out = self.cli("preset", "stars")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("shutterspeed", out)
+
+    def test_shoot_cli(self):
+        rc, out = self.cli("shoot", "2", "--out", os.path.join(self.tmp, "shots"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("OK", out)
+
+    def test_get_set_cli(self):
+        rc, out = self.cli("set", "aperture", "8")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.cli("get", "aperture", "--choices")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Current: 8", out)
+
+    def test_timelapse_cli(self):
+        d = os.path.join(self.tmp, "tlc")
+        rc, out = self.cli("timelapse", "0.05", "2", "--out", d)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(timelapse.frames_in(d)), 2)
+
+    def test_offline_exit_code(self):
+        os.environ["MOCK_ONLINE"] = "0"
+        rc, out = self.cli("preset", "moon")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("没检测到相机", out)
+
+    def test_doctor(self):
+        rc, out = self.cli("doctor")
+        self.assertIn("gphoto2", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

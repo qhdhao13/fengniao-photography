@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fengniao-photography"
+version = "0.2.0"
+description = "风鸟摄影 — 老单反(Canon 5D2 起) + AI 智能体：场景预设、闭环测光、延时摄影+合成"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["Pillow>=9"]
+
+[project.optional-dependencies]
+fast = ["numpy>=1.24"]
+
+[project.scripts]
+fengniao = "fengniao.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["fengniao*"]
