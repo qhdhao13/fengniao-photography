@@ -159,7 +159,7 @@ python -m unittest discover -s tests -v     # 37 个离线用例（mock 相机�
 
 `tests/mock_gphoto2.py` 模拟一台 Canon 5D2 的 PTP 行为（config/choices、按当前参数合成 JPEG 亮度），
 所以闭环测光、延时续拍、重试、合成、堆栈都能在没有相机的情况下跑通；
-CI 在 ubuntu/macos × py3.9/3.12 上跑。
+CI 在 ubuntu/macos × py3.10/3.12 上跑。
 
 ## Roadmap
 
