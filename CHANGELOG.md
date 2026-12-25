@@ -14,7 +14,7 @@
   `--adapt N` 每 N 帧重跑测光（日落渐变光）
 - `fengniao bulb <秒>`：佳能 EOS BULB 长曝光（eosremoterelease 按/松）
 - 后期：`video --target-seconds` 自动算帧率、`--deflicker`；`gif`；`stack trails|stars|deflicker`
-- `tests/`：mock 相机（状态机 + 合成曝光反馈），36 个离线用例，GitHub Actions 双系统 × 双 Python
+- `tests/`：mock 相机（状态机 + 合成曝光反馈），37 个离线用例，GitHub Actions 双系统 × 双 Python
 - `pyproject.toml`：`pip install .` 得到 `fengniao` 命令
 
 变更

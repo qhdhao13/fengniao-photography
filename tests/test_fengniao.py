@@ -298,6 +298,14 @@ class TestCLI(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("没检测到相机", out)
 
+    def test_analyze_cli(self):
+        f = os.path.join(self.tmp, "x.jpg")
+        from PIL import Image
+        Image.new("RGB", (64, 48), (30, 30, 30)).save(f)
+        rc, out = self.cli("analyze", f)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("中位亮度", out)
+
     def test_doctor(self):
         rc, out = self.cli("doctor")
         self.assertIn("gphoto2", out)

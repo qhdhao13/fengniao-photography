@@ -46,7 +46,7 @@ fengniao video ~/Pictures/fengniao/cloud --fps 25 --deflicker
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 36 offline cases against a mock 5D2 (state machine + synthetic exposure)
+python -m unittest discover -s tests -v   # 37 offline cases against a mock 5D2 (state machine + synthetic exposure)
 ```
 
 ## Status & limits

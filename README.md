@@ -6,7 +6,7 @@
 
 基于 [`gphoto2` / `libgphoto2`](https://github.com/gphoto/libgphoto2)（PTP over USB），macOS / Linux。
 
-> 状态：v0.2.0，**离线链路全部通过（36 个 mock 相机用例，macOS/Linux CI）**；
+> 状态：v0.2.0，**离线链路全部通过（37 个 mock 相机用例，macOS/Linux CI）**；
 > 真机 Canon 5D2 联机验证进行中（实测后更新本节并补样片）。
 
 ---
@@ -66,6 +66,7 @@ fengniao list aperture                 # 找参数
 fengniao get shutterspeed --choices    # 读参数 + 全部选项
 fengniao set aperture 5.6 --kind aperture
 fengniao auto --target 0.45 --iters 5  # 闭环自动测光，成片存 ~/Pictures/风鸟摄影/auto/
+fengniao analyze photo.jpg             # 看单张亮度/溢出并给曝光建议
 
 # 延时
 fengniao preset snow
@@ -153,7 +154,7 @@ fengniao stack deflicker ~/Pictures/风鸟摄影/cloud   # 亮度归一（压闪
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 36 个离线用例（mock 相机：状态机 + 合成曝光反馈）
+python -m unittest discover -s tests -v     # 37 个离线用例（mock 相机：状态机 + 合成曝光反馈）
 ```
 
 `tests/mock_gphoto2.py` 模拟一台 Canon 5D2 的 PTP 行为（config/choices、按当前参数合成 JPEG 亮度），

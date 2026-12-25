@@ -218,6 +218,23 @@ def cmd_stack(cam, args):
     return 0
 
 
+def cmd_analyze(cam, args):
+    try:
+        st = exposure.analyze(args.file)
+    except Exception as e:  # noqa: BLE001
+        print(f"✗ 分析失败: {e}")
+        return 1
+    print(f"中位亮度 {st['median']:.3f}  平均 {st['mean']:.3f}  "
+          f"高光溢出(≥250) {st['clip_hi']*100:.1f}%  暗部死黑(<8) {st['clip_lo']*100:.1f}%")
+    if st["clip_hi"] > 0.1:
+        print("建议: 高光溢出偏多，压 1-2 档或改点测")
+    elif st["median"] < 0.2:
+        print("建议: 整体偏暗，提 1-2 档（注意别把要保留的暗部抹平）")
+    else:
+        print("建议: 曝光看起来合理")
+    return 0
+
+
 def cmd_doctor(cam, args):
     print("== 环境 ==")
     print(f"系统: {platform.system()} {platform.release()}   Python {platform.python_version()}")
@@ -369,6 +386,10 @@ def build_parser():
     pst.add_argument("--out")
     pst.add_argument("--max-width", type=int, default=3000)
     pst.set_defaults(func=cmd_stack)
+
+    pan = sub.add_parser("analyze", help="分析一张照片的亮度/溢出")
+    pan.add_argument("file")
+    pan.set_defaults(func=cmd_analyze)
 
     sub.add_parser("doctor", help="环境+相机诊断").set_defaults(func=cmd_doctor)
     return p
