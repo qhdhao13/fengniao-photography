@@ -171,17 +171,25 @@ def cmd_bulb(cam, args):
     if not rel:
         print("✗ 这台相机没暴露 eosremoterelease，BULB 只能机身手动（或改长曝降噪/用短门连拍堆栈）")
         return 1
-    cam.set_config(rel, "Press Full")
+    if not cam._set_choice(rel, ("Press Full MF", "Press Full AF", "Press Full", "4", "2")):
+        print("✗ 按不下快门（eosremoterelease 设不进去）")
+        return 1
+    before_no = 0
+    if args.download:
+        try:
+            before_no = cam._last_file_number()
+        except GPhotoError:
+            before_no = 0
     print(f"BULB 曝光 {args.seconds}s …")
     time.sleep(args.seconds)
-    cam.set_config(rel, "Release Full")
+    cam._set_choice(rel, ("Release Full", "Release", "7"))
     print("已松开快门")
     if args.download:
         outdir = args.out or os.path.expanduser(HOME_OUT)
         os.makedirs(outdir, exist_ok=True)
         name = os.path.join(outdir, f"bulb_{time.strftime('%Y%m%d_%H%M%S')}.%C")
-        p = cam.run("--get-last-image", name, timeout=180)
-        print(p[1].strip()[:200] if p[1].strip() else "已取回最后一张")
+        got = cam._fetch_newest(name, before_no=before_no, timeout=180)
+        print(f"已取回: {got[0]}" if got else "已松开快门，但没取回文件（看卡上）")
     return 0
 
 

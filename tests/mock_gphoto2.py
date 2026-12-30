@@ -24,6 +24,7 @@ DEFAULT_STATE = {
     "/main/capturesettings/colortemperature": "5200",
     "/main/capturesettings/imagequality": "L",
     "/main/actions/viewfinder": "0",
+    "/main/settings/eventmode": "0",
     "/main/actions/eosremoterelease": "None",
     "/main/status/model": MODEL,
     "/main/status/serialnumber": "1234567890",
@@ -72,9 +73,11 @@ SCHEMA = {
         "choices": ["RAW", "L", "M", "S", "RAW + L"],
     },
     "/main/actions/viewfinder": {"label": "Canon EOS Viewfinder", "type": "TOGGLE", "choices": ["0", "1"]},
+    "/main/settings/eventmode": {"label": "事件场景模式", "type": "TEXT"},
     "/main/actions/eosremoterelease": {
         "label": "Canon EOS Remote Release", "type": "RADIO",
-        "choices": ["None", "Press Half", "Press Full", "Release Half", "Release Full"],
+        "choices": ["None", "Press Half AF", "Press Full AF", "Press Half MF", "Press Full MF",
+                    "Release Half", "Release Full", "Release"],
     },
     "/main/status/model": {"label": "Model", "type": "TEXT"},
     "/main/status/serialnumber": {"label": "Serial Number", "type": "TEXT"},
@@ -175,18 +178,44 @@ def main():
         save(st)
         return
     if "--capture-image-and-download" in args:
+        if os.environ.get("MOCK_BUSY") == "1":
+            fail("Canon EOS Full-Press failed (0x2019: PTP Device Busy)")
         name = args[args.index("--filename") + 1].replace("%C", "jpg")
         os.makedirs(os.path.dirname(os.path.abspath(name)) or ".", exist_ok=True)
         write_jpeg(name, brightness(st))
         print(f"Saving file as {name}")
         return
     if "--capture-image" in args:
+        if os.environ.get("MOCK_BUSY") == "1":
+            fail("Canon EOS Full-Press failed (0x2019: PTP Device Busy)")
         print("Capturing to card")
+        return
+    if any(a.startswith("--wait-event-and-download") for a in args):
+        if os.environ.get("MOCK_NO_EVENT") == "1":
+            return  # 模拟事件已错过：不产生文件
+        if st.get("/main/actions/eosremoterelease") not in ("Press Full MF", "Press Full AF", "Press Full",
+                                                            "Release Full", "Release"):
+            fail("wait-event-and-download: shutter not pressed via eosremoterelease")
+        name = args[args.index("--filename") + 1].replace("%C", "jpg")
+        os.makedirs(os.path.dirname(os.path.abspath(name)) or ".", exist_ok=True)
+        write_jpeg(name, brightness(st))
+        print(f"Saving file as {name}")
         return
     if "--capture-preview" in args:
         name = args[args.index("--filename") + 1].replace("%C", "jpg")
         os.makedirs(os.path.dirname(os.path.abspath(name)) or ".", exist_ok=True)
+        # 真机 5D2 取景产物带 thumb_ 前缀，mock 照此模拟
+        d, b = os.path.split(os.path.abspath(name))
+        write_jpeg(os.path.join(d, "thumb_" + b), brightness(st))
+        return
+    if "--list-files" in args:
+        print("#1   IMG_0001.JPG               rd  5000 KB image/jpeg 946684902")
+        return
+    if "--get-file" in args:
+        name = args[args.index("--filename") + 1].replace("%C", "jpg")
+        os.makedirs(os.path.dirname(os.path.abspath(name)) or ".", exist_ok=True)
         write_jpeg(name, brightness(st))
+        print(f"Saving file as {name}")
         return
     if "--summary" in args:
         print("Camera summary:")

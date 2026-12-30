@@ -73,12 +73,30 @@ def _iso_choices(cam: Camera):
     return key, items
 
 
+def _ensure_manual_mode(cam: Camera, log=print) -> bool:
+    """闭环测光要改快门，必须在 M 档；Av/Tv/P 下 5D2 的 shutterspeed 只报 auto 一个选项。"""
+    key = cam.find_key("autoexposuremode")
+    if not key:
+        return False
+    try:
+        cv = cam.get_config(key)
+    except GPhotoError:
+        return False
+    if cv.current.strip().lower().startswith("manual"):
+        return True
+    if cam.set_config(key, "Manual"):
+        log(f"已切到 Manual 档（原 {cv.current}）")
+        return True
+    return False
+
+
 def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
                 log=print, keep_dir: Optional[str] = None, name: Optional[str] = None) -> dict:
     """返回 {'file': 最终成片路径, 'iters': 轮数, 'stats': {...}, 'converged': bool}"""
+    _ensure_manual_mode(cam, log=log)
     key, items = _shutter_choices(cam)
     if not key or not items:
-        raise GPhotoError("读不到快门参数（相机在线吗？）")
+        raise GPhotoError("读不到快门参数（相机在线吗？确认机身不是 Av/Tv/P 档）")
     iso_key, iso_items = _iso_choices(cam)
     tmp = tempfile.mkdtemp(prefix="fengniao_auto_")
     final = None
@@ -86,6 +104,7 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
     converged = False
     k = 0
     log(f"闭环测光开始：目标中位亮度 {target:.2f}，最多 {iters} 轮")
+    by_label = {}
     for k in range(1, iters + 1):
         probe = os.path.join(tmp, f"probe_{k}.jpg")
         try:
@@ -102,6 +121,7 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
         log(f"  第{k}轮: 中位 {stats['median']:.3f} 溢出 {stats['clip_hi']*100:.1f}% "
             f"死黑 {stats['clip_lo']*100:.1f}%  差 {resid:+.2f} 档")
         final = img
+        raw_resid = resid
         if abs(resid) <= 0.33 and stats["clip_hi"] <= CLIP_HI_MAX:
             converged = True
             log("  亮度已到位")
@@ -121,6 +141,13 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
         wanted = cur_sec * (2 ** resid)
         sec, label = _pick_shutter_for(items, wanted)
         if abs(math.log2(sec / cur_sec)) < 0.05:
+            # 没有更近的档位就沿目标方向挪一档（5D2 相邻档之间常是 1/3 档）
+            faster = wanted < cur_sec
+            cand = [it for it in items
+                    if (math.log2(it[0] / cur_sec) < -0.05 if faster else math.log2(it[0] / cur_sec) > 0.05)]
+            if cand:
+                sec, label = min(cand, key=lambda it: abs(math.log2(it[0] / cur_sec)))
+        if abs(math.log2(sec / cur_sec)) < 0.05:
             # 快门到顶或到底，改 ISO
             if iso_key and iso_items and iso_items[0][0] <= 100:
                 cur_iso = util.parse_number(cam.get_config(iso_key).current)
@@ -131,6 +158,16 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
                         log(f"  快门到限 -> ISO {iso_label}")
                         continue
             log("  快门已到极限，ISO 也调不动，停")
+            break
+        cur_label = cv.current
+        by_label[cur_label] = {"file": final, "stats": stats, "resid": raw_resid}
+        if label in by_label:
+            # 要在两档之间来回（高光溢出压不下去），挑更接近目标的那张收工
+            a, b = by_label[label], by_label[cur_label]
+            pick = a if abs(a["resid"]) < abs(b["resid"]) else b
+            final, stats = pick["file"], pick["stats"]
+            converged = abs(pick["resid"]) <= 0.33
+            log("  两档来回，取更接近目标的一张，停")
             break
         if cam.set_config(key, label):
             log(f"  -> 快门 {label}")

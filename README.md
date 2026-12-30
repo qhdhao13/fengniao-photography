@@ -6,8 +6,9 @@
 
 基于 [`gphoto2` / `libgphoto2`](https://github.com/gphoto/libgphoto2)（PTP over USB），macOS / Linux。
 
-> 状态：v0.2.0，**离线链路全部通过（37 个 mock 相机用例，macOS/Linux CI）**；
-> 真机 Canon 5D2 联机验证进行中（实测后更新本节并补样片）。
+> 状态：v0.2.0，**离线链路全部通过（42 个 mock 相机用例，macOS/Linux CI）**；
+> 真机 Canon 5D2 联机验证中：2026-12-30 已实测 detect/info/preview/shoot/auto/bulb/timelapse/video/gif，
+> 真机坑（PTP Device Busy、取景 thumb_ 前缀、.JPG 大写）已修，样片待补。
 
 ---
 

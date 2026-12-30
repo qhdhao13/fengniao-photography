@@ -126,28 +126,123 @@ class Camera:
 
     # ---------- 拍摄 ----------
     def capture(self, path: str, download: bool = True, timeout: Optional[int] = None):
-        """拍一张。download=True 时回传文件，返回实际生成的文件列表（处理 %C 双格式）。"""
+        """拍一张。download=True 时回传文件，返回实际生成的文件列表（处理 %C 双格式）。
+
+        5D2 真机 --capture-image-and-download 常报 PTP Device Busy，故失败后回退到
+        eosremoterelease 半按→全按 + --wait-event-and-download。
+        """
         if not download:
-            self.run("--capture-image", check=True, timeout=timeout)
-            return []
+            if getattr(self, "_prefer_release", False):
+                got = self._capture_eos_release(path, download=False, timeout=timeout)
+                if got is not None:
+                    return []
+            try:
+                self.run("--capture-image", check=True, timeout=timeout)
+                return []
+            except GPhotoError:
+                if self._capture_eos_release(path, download=False, timeout=timeout) is None:
+                    raise
+                return []
         directory = os.path.dirname(os.path.abspath(path)) or "."
         os.makedirs(directory, exist_ok=True)
         before = set(os.listdir(directory))
-        self.run("--capture-image-and-download", "--filename", path, "--force-overwrite",
-                 check=True, timeout=timeout)
-        after = set(os.listdir(directory))
-        created = sorted(os.path.join(directory, name) for name in (after - before))
-        if not created and os.path.exists(path):
-            created = [path]
+        if not getattr(self, "_prefer_release", False):
+            try:
+                self.run("--capture-image-and-download", "--filename", path, "--force-overwrite",
+                         check=True, timeout=timeout)
+                after = set(os.listdir(directory))
+                created = sorted(os.path.join(directory, name) for name in (after - before))
+                if not created and os.path.exists(path):
+                    created = [path]
+                return created
+            except GPhotoError:
+                pass
+        created = self._capture_eos_release(path, download=True, timeout=timeout)
+        if created is None:
+            raise GPhotoError("拍摄失败：capture-image-and-download 与 eosremoterelease 两条路都不行")
+        if created:
+            self._prefer_release = True  # 这台机身 capture-image 走不通，后续直接走遥控快门
         return created
 
+    def _set_choice(self, key: str, candidates) -> bool:
+        """按候选值依次尝试（真机标签因机型/语言而异：Press Full / Press Full MF / 编号）。"""
+        for v in candidates:
+            if self.set_config(key, v):
+                return True
+        return False
+
+    def _last_file_number(self) -> int:
+        rc, out = self.run("--list-files", timeout=60)
+        nums = [int(m.group(1)) for m in re.finditer(r"#(\d+)\s+\S+", out)]
+        return max(nums) if nums else 0
+
+    def _fetch_newest(self, path: str, before_no: int = 0, timeout: Optional[int] = None):
+        """等事件下载，等不到就取卡上新出的那张（before_no 为按快门前最大文件号）。"""
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(directory, exist_ok=True)
+        before = set(os.listdir(directory))
+        try:
+            self.run("--wait-event-and-download=3s", "--filename", path, "--force-overwrite",
+                     timeout=timeout or 120)
+        except GPhotoError:
+            pass
+        after = set(os.listdir(directory))
+        created = sorted(os.path.join(directory, n) for n in (after - before))
+        if not created and os.path.exists(path):
+            created = [path]
+        if not created:
+            after_no = self._last_file_number()
+            if after_no > before_no:
+                self.run("--get-file", str(after_no), "--filename", path, "--force-overwrite",
+                         check=True, timeout=timeout or 120)
+                after2 = set(os.listdir(directory))
+                created = sorted(os.path.join(directory, n) for n in (after2 - before))
+        return created
+
+    def _capture_eos_release(self, path: str, download: bool, timeout: Optional[int] = None):
+        """佳能 EOS 遥控快门路径；相机没暴露 eosremoterelease 时返回 None（交给上层报原错）。"""
+        key = self.find_key("eosremoterelease")
+        if not key:
+            return None
+        if not self._set_choice(key, ("Press Half MF", "Press Half AF", "Press Half", "3", "1")):
+            return None
+        time.sleep(0.4)
+        before_no = 0
+        if download:
+            try:
+                before_no = self._last_file_number()
+            except GPhotoError:
+                before_no = 0
+        if not self._set_choice(key, ("Press Full MF", "Press Full AF", "Press Full", "4", "2")):
+            return None
+        try:
+            time.sleep(0.2)
+            if not download:
+                return []
+            return self._fetch_newest(path, before_no=before_no, timeout=timeout)
+        finally:
+            self._set_choice(key, ("Release Full", "Release", "7"))
+
     def preview(self, path: str):
-        """实时取景小图（必要时先开 viewfinder）。"""
+        """实时取景小图。佳能 EOS 需先开 eventmode=1（PTP 取景），且取景产物常带 thumb_ 前缀。"""
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(directory, exist_ok=True)
+        before = set(os.listdir(directory))
+        em = self.find_key("eventmode")
+        if em:
+            self.set_config(em, 1)
         vf = self.find_key("viewfinder")
         if vf:
             self.set_config(vf, 1)
         self.run("--capture-preview", "--filename", path, "--force-overwrite", check=True, timeout=60)
-        return path if os.path.exists(path) else None
+        after = set(os.listdir(directory))
+        created = sorted(os.path.join(directory, n) for n in (after - before))
+        if os.path.exists(path):
+            return path
+        if created:
+            return created[0]
+        thumb = os.path.join(directory, "thumb_" + os.path.basename(path))
+        return thumb if os.path.exists(thumb) else None
 
     def summary(self) -> dict:
         rc, out = self.run("--summary", timeout=60)

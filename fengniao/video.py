@@ -13,6 +13,7 @@ from .timelapse import frames_in
 VIDEO_EXT = (".jpg", ".jpeg")
 
 
+
 def video_frames(directory: str):
     """用于出片的帧：优先 frame_*.jpg/.jpeg；没有再退回目录里全部 jpg。"""
     frames = [p for p in frames_in(directory) if p.lower().endswith(VIDEO_EXT)]
@@ -52,11 +53,11 @@ def make_video(directory: str, fps: Optional[float] = None, out: Optional[str] =
     if deflicker:
         vf += ",deflicker=mode=pm:size=10"
     cmd = [ffmpeg_bin(), "-y", "-loglevel", "error", "-framerate", f"{fps:.3f}",
-           "-pattern_type", "glob", "-i", os.path.join(directory, "frame_*.jpg"),
+           "-pattern_type", "glob", "-i", _frame_pattern(directory),
            "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf),
            "-movflags", "+faststart", out]
-    if not glob_ok(directory):
-        # 没有 frame_*.jpg（比如用户自己命名的图），改成按编号列表喂 concat
+    if not _frame_pattern(directory):
+        # 没有 frame_* 帧（比如用户自己命名的图），改成按编号列表喂 concat
         cmd = _fallback_list_cmd(frames, fps, vf, crf, out)
     log("ffmpeg " + " ".join(cmd[1:6]) + " …")
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
@@ -65,6 +66,15 @@ def make_video(directory: str, fps: Optional[float] = None, out: Optional[str] =
     dur = probe_duration(out) or len(frames) / fps
     log(f"帧数 {len(frames)} @ {fps:.1f}fps -> {util.fmt_duration(dur)} : {out}")
     return {"file": out, "frames": len(frames), "fps": fps, "duration": dur}
+
+
+def _frame_pattern(directory: str) -> Optional[str]:
+    """ffmpeg 的 glob 区分大小写且不支持 [] 字符类：按实际扩展名建 pattern（真机回传是 .JPG）。"""
+    for p in frames_in(directory):
+        b = os.path.basename(p)
+        if b.startswith("frame_") and b.lower().endswith(".jpg"):
+            return os.path.join(directory, "frame_*" + os.path.splitext(b)[1])
+    return None
 
 
 def glob_ok(directory: str) -> bool:
@@ -97,7 +107,7 @@ def make_gif(directory: str, fps: float = 12, width: int = 640, out: Optional[st
         raise RuntimeError("帧不够")
     out = out or os.path.join(directory, f"{os.path.basename(os.path.normpath(directory))}.gif")
     scale = f"scale={width}:-2:flags=lanczos"
-    pattern = os.path.join(directory, "frame_*.jpg") if glob_ok(directory) else None
+    pattern = _frame_pattern(directory)
     palette = os.path.splitext(out)[0] + "_palette.png"
     if pattern:
         base = ["-framerate", f"{fps}", "-pattern_type", "glob", "-i", pattern]

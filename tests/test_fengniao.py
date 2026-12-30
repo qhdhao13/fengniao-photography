@@ -105,6 +105,27 @@ class TestCamera(Base):
         f = self.cam.preview(os.path.join(self.tmp, "p.jpg"))
         self.assertTrue(os.path.exists(f))
 
+    def test_capture_fallback_eos_release(self):
+        """5D2 真机 PTP busy：capture-image-and-download 失败后走 eosremoterelease 半按→全按。"""
+        os.environ["MOCK_BUSY"] = "1"
+        try:
+            files = self.cam.capture(os.path.join(self.tmp, "busy.%C"))
+        finally:
+            os.environ.pop("MOCK_BUSY", None)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(os.path.exists(files[0]))
+        self.assertGreater(os.path.getsize(files[0]), 100)
+
+    def test_fetch_newest_get_file_fallback(self):
+        """事件没等到（相机已先写完卡）→ 取卡上新出的那张。"""
+        os.environ["MOCK_NO_EVENT"] = "1"
+        try:
+            got = self.cam._fetch_newest(os.path.join(self.tmp, "g.%C"), before_no=0)
+        finally:
+            os.environ.pop("MOCK_NO_EVENT", None)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(os.path.exists(got[0]))
+
 
 class TestPresets(Base):
     def test_apply_all_scenes(self):
@@ -152,6 +173,13 @@ class TestAutoExposure(Base):
         rc, out = self.cli("auto", "--out", os.path.join(self.tmp, "a"))
         self.assertEqual(rc, 0, out)
         self.assertIn("成片", out)
+
+    def test_switches_to_manual_first(self):
+        """5D2 在 Av 档时 shutterspeed 只有 auto 一个选项，闭环测光须先切 Manual。"""
+        self.cam.set_config("/main/capturesettings/autoexposuremode", "AV")
+        r = exposure.auto_expose(self.cam, target=0.45, iters=4, log=lambda *a: None)
+        self.assertTrue(r["file"], r)
+        self.assertEqual(self.cam.get_config("/main/capturesettings/autoexposuremode").current, "Manual")
 
 
 class TestTimelapse(Base):
@@ -208,6 +236,16 @@ class TestVideo(Base):
         r = video.make_video(d, fps=2, log=lambda *a: None)
         self.assertTrue(os.path.exists(r["file"]))
         self.assertGreater(os.path.getsize(r["file"]), 500)
+        self.assertGreater(r["duration"], 1.0)
+
+    @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
+    def test_video_uppercase_ext(self):
+        """真机回传是 frame_00001.JPG（大写），ffmpeg glob 区分大小写，不能漏帧。"""
+        d = self._make_frames(4)
+        for n in os.listdir(d):
+            os.rename(os.path.join(d, n), os.path.join(d, n[:-4] + ".JPG"))
+        r = video.make_video(d, fps=2, log=lambda *a: None)
+        self.assertTrue(os.path.exists(r["file"]))
         self.assertGreater(r["duration"], 1.0)
 
     @unittest.skipUnless(video.have_ffmpeg(), "ffmpeg 未安装")
@@ -309,6 +347,13 @@ class TestCLI(Base):
     def test_doctor(self):
         rc, out = self.cli("doctor")
         self.assertIn("gphoto2", out)
+
+    def test_bulb_cli(self):
+        d = os.path.join(self.tmp, "bulb")
+        rc, out = self.cli("bulb", "0.5", "--out", d)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("已松开快门", out)
+        self.assertIn("已取回", out)
 
 
 if __name__ == "__main__":
