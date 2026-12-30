@@ -94,9 +94,10 @@ startStream(); refreshStatus();
 class Console:
     """线程安全的控制台后端（网页和测试共用）。"""
 
-    def __init__(self, session, outdir: str):
+    def __init__(self, session, outdir: str, allow_movie: bool = True):
         self.s = session
         self.outdir = outdir
+        self.allow_movie = allow_movie
         os.makedirs(outdir, exist_ok=True)
         self.lock = threading.Lock()
         self.zoom = 0
@@ -155,6 +156,8 @@ class Console:
             return path
 
     def record(self, seconds) -> str:
+        if not self.allow_movie:
+            raise ValueError("录像已禁用（fengniao web --no-movie 启动）")
         with self.lock:
             return self.s.record(float(seconds), self.outdir)
 
@@ -194,7 +197,10 @@ def make_handler(console: Console):
             q = parse_qs(u.query)
             try:
                 if u.path == "/":
-                    self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+                    page = PAGE
+                    if not console.allow_movie:  # --no-movie：页面上拿掉录像按钮
+                        page = page.replace('<button class="warn" onclick="record()">录像</button>', "")
+                    self._send(200, page.encode(), "text/html; charset=utf-8")
                 elif u.path == "/api/preview":
                     z = q.get("zoom", [None])[0]
                     self._send(200, console.preview_bytes(z), "image/jpeg")
@@ -241,10 +247,11 @@ def make_handler(console: Console):
     return Handler
 
 
-def serve(host: str = "127.0.0.1", port: int = 8000, outdir: str = None, log=print):
+def serve(host: str = "127.0.0.1", port: int = 8000, outdir: str = None, log=print,
+          allow_movie: bool = True):
     outdir = outdir or os.path.expanduser("~/Pictures/风鸟摄影/web")
     with Session() as s:
-        console = Console(s, outdir)
+        console = Console(s, outdir, allow_movie=allow_movie)
         srv = ThreadingHTTPServer((host, port), make_handler(console))
         log(f"控制台 http://{host}:{port} （成片目录 {outdir}，Ctrl-C 退出）")
         try:

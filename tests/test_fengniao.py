@@ -445,6 +445,14 @@ class TestEosRpcWeb(Base):
         with self.assertRaises(ValueError):
             c.set_param("eosremoterelease", "Press Full MF")
 
+    def test_console_no_movie_flag(self):
+        """--no-movie（Console allow_movie=False）：录像被拒，页面里没有录像按钮。"""
+        from fengniao.webapp import PAGE, Console
+        c = Console(FakeSession(), os.path.join(self.tmp, "out"), allow_movie=False)
+        with self.assertRaises(ValueError):
+            c.record(1)
+        self.assertIn('onclick="record()"', PAGE)
+
     def test_console_shoot_and_record(self):
         from fengniao.webapp import Console
         fs = FakeSession()

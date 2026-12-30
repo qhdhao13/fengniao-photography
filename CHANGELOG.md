@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布 — 网页控制台 --no-movie 开关 + 桌面全功能菜单（2026-12-30）
+
+- `fengniao web --no-movie`：页面去掉「录像」按钮，`/api/record` 也拒绝（返回错误信息）；桌面快捷方式默认带这个开关
+- 桌面新增 `风鸟摄影.command`（全功能菜单，无录像）：控制台/预览/放大取景/对焦辅助/拍/闭环测光/延时/BULB/参数/预设/出片/堆栈/分析/doctor/冒烟 16 项
+- 测试 58 → 59
+
 ## 未发布 — P1：启动器自动换解释器 / 真机冒烟脚本 / 打包 extras（2026-12-30）
 
 - `bin/fengniao`：当前 python3 里 import 不到 python-gphoto2 时，自动找装了的解释器（`/usr/bin/python3`、

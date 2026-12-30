@@ -255,7 +255,8 @@ def cmd_web(cam, args):
     from .eosrpc import EosError
     from .webapp import serve
     try:
-        serve(host=args.host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"))
+        serve(host=args.host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"),
+              allow_movie=not getattr(args, "no_movie", False))
     except EosError as e:
         print(f"✗ {e}")
         return 1
@@ -472,6 +473,7 @@ def build_parser():
     pw.add_argument("--host", default="127.0.0.1")
     pw.add_argument("--port", type=int, default=8000)
     pw.add_argument("--out")
+    pw.add_argument("--no-movie", action="store_true", help="页面上不显示录像按钮（也不允许录像）")
     pw.set_defaults(func=cmd_web)
 
     pv = sub.add_parser("video", help="帧目录 -> mp4")

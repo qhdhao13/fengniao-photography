@@ -93,6 +93,7 @@ fengniao zoom 5                        # 实时取景放大 5x（10 也有效）
 fengniao focus --level 5 --seconds 20  # 对焦辅助：每秒 2-3 帧清晰度读数，拧对焦环看数字
 fengniao movie 5 --out ~/Pictures/风鸟摄影/movie   # 录 5 秒 MOV（机身转盘要拨到摄像机图标档）
 fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 看取景/放大/拍摄/录像
+fengniao web --no-movie                # 同上但不显示/不允许录像
 ```
 
 ### 场景预设
