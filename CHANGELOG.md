@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布 — 桌面包成 .app（2026-12-30）
+
+- 新增 `scripts/fengniao_menu.sh`（全功能菜单脚本，进了仓库）+ `scripts/make_app.sh`：
+  一条命令在 ~/Desktop 生成 `风鸟摄影.app`（Info.plist + launcher + PIL 画的 icns 图标 + menu.sh），
+  双击 app 会拉一个终端窗口跑菜单；`launcher --print-menu` 可查菜单路径
+- 桌面 `风鸟摄影.command` 已被 .app 取代（只留一个入口）
+
 ## 未发布 — 画质优先测光（auto --quality）+ 构图评分（compose）（2026-12-30）
 
 - `fengniao auto --quality [--max-iso 800] [--min-shutter 1/30] [--max-shutter 1.0]`：
