@@ -68,6 +68,10 @@ class CameraFile:
         with open(path, "wb") as fh:
             fh.write(self.data or (b"\xff\xd8" + b"0" * 300))
 
+    def get_data_and_size(self):
+        """真接口返回 memoryview（指向 CameraFile 内部缓冲，file 释放后失效）。"""
+        return memoryview(self.data or (b"\xff\xd8" + b"0" * 300))
+
 
 class CameraFilePath:
     def __init__(self, folder, name):

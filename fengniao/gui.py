@@ -16,6 +16,7 @@ import io
 import os
 import queue
 import signal
+from collections import deque
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,16 @@ except Exception:  # pragma: no cover
 
 HOME_OUT = os.path.expanduser("~/Pictures/风鸟摄影")
 BG, PANEL, FG, MUTED, ACCENT, OK, WARN = "#14171c", "#1d2229", "#e6e6e6", "#98a2b3", "#2b6cb0", "#2f855a", "#b7791f"
+
+
+def sharp_of(im) -> float:
+    """拉普拉斯方差（越大越清晰）：在内存 PIL 图上算，只取中心 1/2 区。"""
+    import numpy as np
+    a = np.asarray(im.convert("L"), dtype=float)
+    h, w = a.shape
+    c = a[h // 4: 3 * h // 4, w // 4: 3 * w // 4]
+    lap = c[:-2, 1:-1] + c[2:, 1:-1] + c[1:-1, :-2] + c[1:-1, 2:] - 4 * c[1:-1, 1:-1]
+    return float(lap.var())
 
 
 def find_project() -> str:
@@ -54,7 +65,7 @@ FN = [PY, os.path.join(PROJ, "bin", "fengniao")]
 from fengniao import compose as compose_mod
 from fengniao import exposure as exposure_mod
 from fengniao import presets as presets_mod
-from fengniao.eosrpc import Session
+from fengniao.eosrpc import ZOOM_LEVELS, Session
 from fengniao.gphoto import ConfigValue
 from fengniao.webapp import Console
 
@@ -108,6 +119,12 @@ class App:
         self._frame_n = 0
         self._last_status_ts = 0.0
         self._closing = False
+        self._latest = None          # {"im": PIL, "seq": int, "sharp": float|None, "t": float, "zoom": int}
+        self._shown_seq = 0
+        self._drawn_sharp = None
+        self._ft = deque(maxlen=60)  # 最近 60 帧的抓取时间戳，算 fps
+        self._last_sharp = None
+        self._disp_size = (860, 560)
         self._build_ui()
         threading.Thread(target=self._worker, daemon=True).start()
         self.root.after(150, self._pump)
@@ -139,6 +156,7 @@ class App:
         left.pack(side="left", fill="both", expand=True, padx=(10, 6), pady=8)
         self.canvas = tk.Label(left, bg="#000", fg="#666", text="正在连接相机…", font=("Helvetica", 15))
         self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
         bar = tk.Frame(left, bg="#000")
         bar.pack(fill="x")
         for lvl, txt in ((0, "全幅"), (5, "5x 放大"), (10, "10x 放大")):
@@ -152,6 +170,7 @@ class App:
         right = tk.Frame(body, bg=PANEL, width=330)
         right.pack(side="right", fill="y", padx=(0, 10), pady=8)
         right.pack_propagate(False)
+        self.right_panel = right
 
         def section(title):
             f = tk.Frame(right, bg=PANEL)
@@ -216,7 +235,15 @@ class App:
         self.log.configure(yscrollcommand=sb.set)
         self.log.pack(side="left", fill="x", expand=True)
         sb.pack(side="right", fill="y")
-        self.say("就绪。左侧实时取景，右侧直接操作；日志在下面。")
+        self.root.bind("<space>", lambda e: self.shoot())
+        self.root.bind("<plus>", lambda e: self._zoom_step(1))
+        self.root.bind("<equal>", lambda e: self._zoom_step(1))
+        self.root.bind("<minus>", lambda e: self._zoom_step(-1))
+        self.root.bind("<Key-0>", lambda e: self.set_zoom(0))
+        self.root.bind("<F11>", lambda e: self._toggle_fullscreen())
+        self.root.bind("<Escape>", lambda e: self._set_fullscreen(False))
+        self.root.bind("<F9>", lambda e: self._toggle_panel())
+        self.say("就绪。左侧实时取景，右侧直接操作；日志在下面。快捷键：空格拍 · +/-/0 缩放 · F11 全屏 · F9 隐藏面板")
 
     # ---------------- 日志 / 调度 ----------------
     def say(self, text: str):
@@ -269,7 +296,7 @@ class App:
             s = Session()
             self.console = Console(s, os.path.join(HOME_OUT, "gui"), allow_movie=False)
             self.ui(self._badge, "")
-            self.ui(self.say, "✓ 相机会话已连接（常驻 PTP，取景 ~1.5fps）")
+            self.ui(self.say, "✓ 相机会话已连接（常驻 PTP，内存取帧实时取景）")
             self._refresh_status()
             return True
         except Exception as e:
@@ -324,40 +351,85 @@ class App:
     def _badge(self, text):
         self.lbl["badge"].configure(text=text)
 
-    # ---------------- 取景（worker 线程） ----------------
+    # ---------------- 取景（worker 线程：抓帧→解码→缩放；主线程只负责贴图） ----------------
     def _do_live(self):
         c = self.console
         try:
-            data = c.preview_bytes()  # 内部已拿锁
-            sharp = c.last.get("sharpness")
+            with c.lock:
+                data = c.s.grab(zoom=c.zoom)  # 内存取帧，不落盘（落盘那路只有 2-4fps）
         except Exception as e:
             self.ui(self.say, f"⚠ 取景失败：{str(e)[:160]}")
-            time.sleep(2.0)
+            time.sleep(1.5)
             return
+        t_grab = time.time()
         self._frame_n += 1
-        now = time.time()
-        if now - self._last_status_ts > 2.0:  # 状态条 2 秒刷一次，别占取景时间
-            self._last_status_ts = now
-            self._refresh_status()
-        self.ui(self._show_frame, data, sharp, self.zoom)
-        time.sleep(0.05)
-
-    def _show_frame(self, data: bytes, sharp, zoom):
-        if Image is None:
-            return
         try:
             im = Image.open(io.BytesIO(data))
             im.load()
+            im = im.convert("RGB")
+            tw, th = self._disp_size
+            if im.size[0] > tw or im.size[1] > th:
+                im.thumbnail((tw, th), Image.BILINEAR)
         except Exception:
             return
-        w, h = self.canvas.winfo_width() or 860, self.canvas.winfo_height() or 560
-        im.thumbnail((max(w - 4, 200), max(h - 4, 160)))
-        self._photo = ImageTk.PhotoImage(im)
+        if self._frame_n % 6 == 0 or self._last_sharp is None:
+            try:
+                self._last_sharp = round(sharp_of(im), 1)
+            except Exception:
+                pass
+        self._latest = {"im": im, "seq": self._frame_n, "sharp": self._last_sharp, "t": t_grab, "zoom": c.zoom}
+        self._ft.append(t_grab)
+        if t_grab - self._last_status_ts > 2.0:  # 状态条 2 秒刷一次，别占取景时间
+            self._last_status_ts = t_grab
+            self._refresh_status()
+
+    def _on_canvas_resize(self, e):
+        self._disp_size = (max(e.width - 4, 200), max(e.height - 4, 160))
+
+    def _draw_latest(self):
+        """主线程：有新帧才贴（ImageTk.PhotoImage 必须在主线程建）。"""
+        lat = self._latest
+        if lat is None or lat["seq"] == self._shown_seq or Image is None or ImageTk is None:
+            return
+        self._shown_seq = lat["seq"]
+        im = lat["im"]
+        try:
+            self._photo = ImageTk.PhotoImage(im)
+        except Exception:
+            return
         self.canvas.configure(image=self._photo, text="")
-        if sharp is not None:
-            self.lbl["sharp"].configure(text=f"清晰度 {sharp}")
+        if lat.get("sharp") is not None and lat["sharp"] != self._drawn_sharp:
+            self._drawn_sharp = lat["sharp"]
+            self.lbl["sharp"].configure(text=f"清晰度 {lat['sharp']}")
+        ft = list(self._ft)
+        fps = (len(ft) - 1) / (ft[-1] - ft[0]) if len(ft) >= 2 and ft[-1] > ft[0] else 0.0
+        lag = (time.time() - lat["t"]) * 1000
+        z = lat.get("zoom", 0)
         self.lbl["live_info"].configure(
-            text=f"{'全幅' if zoom == 0 else str(zoom) + 'x'} · {im.size[0]}x{im.size[1]} · 帧 {self._frame_n}")
+            text=f"{'全幅' if z == 0 else str(z) + 'x'} · {im.size[0]}x{im.size[1]} · 帧率 {fps:.1f} fps · 延迟 {lag:.0f} ms")
+
+    def _zoom_step(self, d):
+        lv = list(ZOOM_LEVELS)
+        i = lv.index(self.zoom) if self.zoom in lv else 0
+        self.set_zoom(lv[min(max(i + d, 0), len(lv) - 1)])
+
+    def _set_fullscreen(self, on):
+        try:
+            self.root.attributes("-fullscreen", bool(on))
+        except Exception:
+            pass
+
+    def _toggle_fullscreen(self):
+        try:
+            self._set_fullscreen(not bool(self.root.attributes("-fullscreen")))
+        except Exception:
+            pass
+
+    def _toggle_panel(self):
+        if self.right_panel.winfo_ismapped():
+            self.right_panel.pack_forget()
+        else:
+            self.right_panel.pack(side="right", fill="y", padx=(0, 10), pady=8)
 
     def _run_cli(self, args, timeout=600):
         t0 = time.time()
@@ -610,6 +682,7 @@ class App:
 
     # ---------------- 主循环 ----------------
     def _pump(self):
+        self._ticks = getattr(self, "_ticks", 0) + 1
         if self._closing:
             return
         for _ in range(50):  # 每轮最多处理 50 个 UI 回调，别把主循环堵死
@@ -624,7 +697,13 @@ class App:
                     self.say(f"✗ UI 回调出错：{e}")
                 except Exception:
                     pass
-        self.root.after(80, self._pump)
+        try:
+            self._draw_latest()
+        except Exception as e:
+            if not getattr(self, "_draw_err", None):
+                self._draw_err = True
+                self.say(f"✗ 贴图出错：{type(e).__name__}: {e}")
+        self.root.after(12, self._pump)
 
     def on_close(self):
         self._closing = True
@@ -690,7 +769,10 @@ def main():
         def done():
             ok = app._frame_n > 0
             print("GUI_SMOKE", "OK" if ok else "NO_LIVE_FRAMES", "frames=", app._frame_n,
-                  "sharp=", app.lbl["sharp"].cget("text"), "model=", app.lbl["model"].cget("text"))
+                  "shown=", app._shown_seq, "ticks=", getattr(app, "_ticks", 0),
+                  "qlen=", app._ui_q.qsize(), "latest=", bool(app._latest),
+                  "sharp=", app.lbl["sharp"].cget("text"), "info=", app.lbl["live_info"].cget("text"),
+                  "model=", app.lbl["model"].cget("text"))
             print("LOG_TAIL:", app.log.get("end-5l", "end").strip()[-400:])
             sys.stdout.flush()
             app.on_close()

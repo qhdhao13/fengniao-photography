@@ -1,5 +1,16 @@
 # Changelog
 
+## 未发布 — 借 camera_live 思路：内存取帧 + 丢帧贴图，实时取景 ~16fps（2026-12-30）
+
+- eosrpc.Session.grab()：`capture_preview()` 内存取 JPEG（不落盘），5D2 紧循环 ~27fps；落盘那路只有 2-4fps
+  - 坑：`get_data_and_size()` 返回指向 CameraFile 内部缓冲的 memoryview，CameraFile 必须先存变量再 bytes()，
+    一行式写法会拿到 `01 00 00 00` 垃圾
+- gui.py 取景管线重写（参考 qhdhao13/camera_live 的 lvstream+viewer 设计）：
+  worker 线程「抓帧 → PIL 解码 →缩到窗口尺寸 → 每 6 帧算清晰度」→ 发布 latest；
+  主线程 12ms tick 只贴最新帧（慢就丢帧不排队）；显示「帧率 X fps · 延迟 Y ms」
+- 快捷键：空格 拍 · +/- 缩放 · 0 全幅 · F11 全屏 · F9 隐藏右面板 · Esc 退全屏
+- 无相机时自动降级报错；74 测试（+3：grab 字节/zoom/生命周期回归）
+
 ## 未发布 — GUI 取景"不实时"修复（前台激活 + 禁 App Nap + 提速）（2026-12-30）
 
 - 启动时用 PyObjC NSApplication 激活成前台 app（launcher 起的 python 默认不在前台，窗口会压在别的窗口后面）

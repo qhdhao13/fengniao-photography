@@ -652,6 +652,43 @@ def _pgcam():
     return PgCamera(gp=_fake_gp())
 
 
+class TestSessionGrab(Base):
+    """eosrpc.Session.grab：内存取帧（不落盘），GUI 实时取景靠它拿 15+fps。"""
+
+    def _session(self):
+        from fengniao.eosrpc import Session
+        fake = _fake_gp()
+        s = Session.__new__(Session)
+        s.gp = fake
+        s.ctx = fake.Context()
+        s.cam = fake.Camera()
+        s.cam.init()
+        s._lv = False
+        s._zoom = 0
+        return s
+
+    def test_grab_returns_jpeg_bytes(self):
+        s = self._session()
+        data = s.grab()
+        self.assertIsInstance(data, bytes)
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+        self.assertGreater(len(data), 100)
+
+    def test_grab_zoom_writes_eoszoom(self):
+        s = self._session()
+        s.grab(zoom=5)
+        self.assertEqual(s._zoom, 5)
+        self.assertEqual(str(s.cam.config["eoszoom"]), "5")
+        s.grab(zoom=5)  # 不变就不重设
+        self.assertEqual(s._zoom, 5)
+
+    def test_grab_keeps_camerafile_alive(self):
+        """回归：一行式 bytes(cam.capture_preview().get_data_and_size()) 会提前释放 f → 垃圾字节。"""
+        s = self._session()
+        for _ in range(3):
+            self.assertTrue(s.grab().startswith(b"\xff\xd8"))
+
+
 class TestPgCamera(Base):
     """python-gphoto2 后端（PgCamera）——用假 gp 模块离线测，接口对齐 gphoto.Camera。"""
 

@@ -116,6 +116,24 @@ class Session:
         f.save(path)
         return path
 
+    def grab(self, zoom: Optional[int] = None) -> bytes:
+        """内存里抓一帧实时取景 JPEG（**不落盘**，比 preview() 快一个数量级）。
+
+        5D2 实测：紧循环 capture_preview() ≈ 27fps；落盘 f.save(path) 一路只有 2-4fps。
+        zoom 只在有变化时才写 eoszoom（要先取一帧 + 等 0.3s 才生效）。
+        """
+        self.ensure_liveview()
+        if zoom is not None and int(zoom) != self._zoom:
+            self.cam.capture_preview()
+            time.sleep(0.3)
+            self.set("eoszoom", str(int(zoom)))
+            self._zoom = int(zoom)
+            time.sleep(0.3)
+        # get_data_and_size() 返回的是指向 CameraFile 内部缓冲的 memoryview：
+        # f 必须活到 bytes() 拷完（一行写会把临时 f 提前释放 → 拿到 01 00 00 00 垃圾）
+        f = self.cam.capture_preview()
+        return bytes(f.get_data_and_size())
+
     # ---------- 拍一张 ----------
     def _list_files(self):
         try:
