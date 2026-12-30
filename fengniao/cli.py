@@ -266,7 +266,7 @@ def cmd_web(cam, args):
         host = args.host or ("0.0.0.0" if getattr(args, "lan", False) else "127.0.0.1")
         pin = getattr(args, "pin", None)
         if pin is None and host in ("0.0.0.0", "::", ""):
-            pin = "1234"  # --lan 默认 PIN（固定好记；不想让人连就别开 --lan）
+            pin = "1102"  # --lan 默认 PIN（固定好记；不想让人连就别开 --lan）
         serve(host=host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"),
               allow_movie=not getattr(args, "no_movie", False), pin=pin)
     except EosError as e:
@@ -520,7 +520,7 @@ def build_parser():
     pw.add_argument("--host", default=None)
     pw.add_argument("--lan", action="store_true",
                     help="监听 0.0.0.0，让 iPad/手机在同 Wi-Fi 打开 /monitor 当监视器（打印地址+二维码）")
-    pw.add_argument("--pin", help="网页访问 PIN；--lan 时默认 1234（不想让人连就别开 --lan）")
+    pw.add_argument("--pin", help="网页访问 PIN；--lan 时默认 1102（不想让人连就别开 --lan）")
     pw.add_argument("--port", type=int, default=8000)
     pw.add_argument("--out")
     pw.add_argument("--no-movie", action="store_true", help="页面上不显示录像按钮（也不允许录像）")

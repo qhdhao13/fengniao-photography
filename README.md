@@ -137,7 +137,7 @@ fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips �
 
 ### 网页 PIN（--lan 时）
 
-`fengniao web --lan` 默认 PIN 是 `1234`（终端打印，二维码和链接里带 `?pin=`，扫码免输）；想换用 `--pin 5678`。没带 PIN 的 API 一律 401，首页要先输 PIN。**不加 `--lan` 时默认只听 127.0.0.1，无 PIN 也没人能连。**
+`fengniao web --lan` 默认 PIN 是 `1102`（终端打印，二维码和链接里带 `?pin=`，扫码免输）；想换用 `--pin 5678`。没带 PIN 的 API 一律 401，首页要先输 PIN。**不加 `--lan` 时默认只听 127.0.0.1，无 PIN 也没人能连。**
 
 ## 桌面 App（macOS）
 
