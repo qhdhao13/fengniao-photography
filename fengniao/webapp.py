@@ -52,6 +52,7 @@ small{color:#888}
       光圈 <select id="aperture"></select>
       ISO <select id="iso"></select>
       <button onclick="apply()">应用</button></div>
+    <div class="row"><a href="/monitor" style="color:#63b3ed">监视器模式（iPad 全屏）→</a></div>
     <div class="row"><small id="msg"></small></div>
   </div>
 </div>
@@ -177,6 +178,80 @@ class Console:
             return level
 
 
+MONITOR = """<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>风鸟监视器</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;-webkit-user-select:none}
+#live{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+#hud{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+ display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(0,0,0,.55);color:#eee;
+ font:14px -apple-system,"PingFang SC",sans-serif;transition:opacity .25s}
+#hud.hide{opacity:0;pointer-events:none}
+button{background:rgba(43,108,176,.92);border:0;color:#fff;padding:10px 14px;border-radius:8px;font-size:15px}
+button.ok{background:rgba(47,133,90,.95)}
+#info{font-variant-numeric:tabular-nums}
+#msg{color:#f6e05e}
+</style></head><body>
+<img id="live" alt="liveview">
+<div id="hud">
+<span id="info">…</span>
+<button onclick="zoom(0)">全幅</button><button onclick="zoom(5)">5x</button>
+<button onclick="zoom(10)">10x</button><button class="ok" onclick="shoot()">拍</button>
+<span id="msg"></span>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let busy=false, timer=null;
+function stream(){ $("live").src="/api/stream?t="+Date.now(); }
+$("live").addEventListener("error",()=>setTimeout(stream,1500));
+$("live").addEventListener("click",()=>{ $("hud").classList.toggle("hide"); flash(); });
+function flash(){ clearTimeout(timer); if(!$("hud").classList.contains("hide"))
+  timer=setTimeout(()=>$("hud").classList.add("hide"),4000); }
+async function zoom(l){ busy=true; try{ await fetch("/api/zoom?level="+l,{method:"POST"});
+  $("msg").textContent="放大 "+l+"x"; }finally{ busy=false; setTimeout(()=>$("msg").textContent="",1500); flash(); } }
+async function shoot(){ if(busy) return; busy=true; $("msg").textContent="拍摄中…";
+  try{ const j=await (await fetch("/api/shoot",{method:"POST"})).json();
+    $("msg").textContent=j.error?("失败: "+j.error):"已拍 ✓"; }
+  finally{ busy=false; setTimeout(()=>$("msg").textContent="",2500); flash(); } }
+async function info(){ try{ const s=await (await fetch("/api/status")).json();
+  $("info").textContent=s.autoexposuremode+" f/"+s.aperture+" "+s.iso+" "+s.shutterspeed+
+    (s.sharpness!=null?" · 清晰度 "+s.sharpness:"")+" · 电 "+s.batterylevel; }catch(e){} }
+setInterval(info,2000); stream(); info(); flash();
+</script></body></html>"""
+
+
+def lan_ip() -> str | None:
+    """本机局域网 IP（连 Wi-Fi/有线路由时用 UDP 探一下路由表，不发包）。"""
+    import socket
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sk.connect(("10.255.255.255", 1))
+            ip = sk.getsockname()[0]
+        finally:
+            sk.close()
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
+
+
+def print_qr(url: str, log=print):
+    """终端里画二维码（iPad 相机扫一下直接进监视器）；没装 qrcode 就只打印链接。"""
+    try:
+        import qrcode
+    except ImportError:
+        return
+    qr = qrcode.QRCode(border=1)
+    qr.add_data(url)
+    qr.make()
+    for row in qr.get_matrix():
+        log("".join("\x1b[7m  " if c else "  " for c in row) + "\x1b[0m")
+
+
 def make_handler(console: Console):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -196,7 +271,9 @@ def make_handler(console: Console):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             try:
-                if u.path == "/":
+                if u.path == "/monitor":
+                    self._send(200, MONITOR.encode(), "text/html; charset=utf-8")
+                elif u.path == "/":
                     page = PAGE
                     if not console.allow_movie:  # --no-movie：页面上拿掉录像按钮
                         page = page.replace('<button class="warn" onclick="record()">录像</button>', "")
@@ -254,6 +331,15 @@ def serve(host: str = "127.0.0.1", port: int = 8000, outdir: str = None, log=pri
         console = Console(s, outdir, allow_movie=allow_movie)
         srv = ThreadingHTTPServer((host, port), make_handler(console))
         log(f"控制台 http://{host}:{port} （成片目录 {outdir}，Ctrl-C 退出）")
+        if host in ("0.0.0.0", "::", ""):
+            ip = lan_ip()
+            if ip:
+                url = f"http://{ip}:{port}/monitor"
+                log(f"iPad/手机监视器（同一 Wi-Fi）：{url}")
+                print_qr(url, log=log)
+            else:
+                log("⚠ 没探到局域网 IP（先连 Wi-Fi/网线）")
+            log("首次启动 macOS 可能会弹「允许 python 接受传入连接」，要点允许")
         try:
             srv.serve_forever()
         finally:

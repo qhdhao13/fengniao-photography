@@ -97,6 +97,7 @@ fengniao focus --level 5 --seconds 20  # 对焦辅助：每秒 2-3 帧清晰度�
 fengniao movie 5 --out ~/Pictures/风鸟摄影/movie   # 录 5 秒 MOV（机身转盘要拨到摄像机图标档）
 fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 看取景/放大/拍摄/录像
 fengniao web --no-movie                # 同上但不显示/不允许录像
+fengniao web --lan --no-movie          # 监听 0.0.0.0：打印局域网地址+二维码，iPad/手机开 /monitor 当监视器
 ```
 
 ### 场景预设

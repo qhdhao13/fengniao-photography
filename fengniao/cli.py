@@ -263,7 +263,8 @@ def cmd_web(cam, args):
     from .eosrpc import EosError
     from .webapp import serve
     try:
-        serve(host=args.host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"),
+        host = args.host or ("0.0.0.0" if getattr(args, "lan", False) else "127.0.0.1")
+        serve(host=host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"),
               allow_movie=not getattr(args, "no_movie", False))
     except EosError as e:
         print(f"✗ {e}")
@@ -513,7 +514,9 @@ def build_parser():
     pm.set_defaults(func=cmd_movie)
 
     pw = sub.add_parser("web", help="本地网页控制台（实时取景/放大对焦/拍摄/录像）")
-    pw.add_argument("--host", default="127.0.0.1")
+    pw.add_argument("--host", default=None)
+    pw.add_argument("--lan", action="store_true",
+                    help="监听 0.0.0.0，让 iPad/手机在同 Wi-Fi 打开 /monitor 当监视器（打印地址+二维码）")
     pw.add_argument("--port", type=int, default=8000)
     pw.add_argument("--out")
     pw.add_argument("--no-movie", action="store_true", help="页面上不显示录像按钮（也不允许录像）")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布 — iPad/手机当监视器（web --lan + /monitor）（2026-12-30）
+
+- `fengniao web --lan`：监听 0.0.0.0，启动时打印局域网地址 `http://<IP>:8000/monitor` 和终端二维码
+- 新页面 `/monitor`：全屏取景（object-fit:contain）、点画面显隐 HUD（清晰度/曝光/电量 + 全幅/5x/10x/拍），
+  加 apple-mobile-web-app-capable，iPad 加主屏后像全屏 app
+- 首页面板加「监视器模式（iPad 全屏）」入口
+- 桌面菜单第 1 项问要不要开 --lan；app 用 make_app.sh 重建
+- 测试 65 → 66
+
 ## 未发布 — 桌面包成 .app（2026-12-30）
 
 - 新增 `scripts/fengniao_menu.sh`（全功能菜单脚本，进了仓库）+ `scripts/make_app.sh`：

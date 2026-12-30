@@ -43,9 +43,16 @@ EOF
   case "$n" in
     0) exit 0 ;;
     1)
-      echo "启动控制台 http://127.0.0.1:8000 （关掉本窗口即停止）"
-      (sleep 2; open "http://127.0.0.1:8000") &
-      "${FN[@]}" web --port 8000 --no-movie --out "$OUTBASE/web"
+      ask LAN "让 iPad/手机当监视器（同一 Wi-Fi，打印地址+二维码）？(y/n) " n
+      LANARG=""
+      [[ "$LAN" == "y" || "$LAN" == "Y" ]] && LANARG="--lan"
+      echo "启动控制台 http://127.0.0.1:8001 （关掉本窗口即停止）"
+      (sleep 2; open "http://127.0.0.1:8001") &
+      if [[ -n "$LANARG" ]]; then
+        "${FN[@]}" web --port 8001 --lan --no-movie --out "$OUTBASE/web"
+      else
+        "${FN[@]}" web --port 8001 --no-movie --out "$OUTBASE/web"
+      fi
       pause ;;
     2)
       "${FN[@]}" preview "$OUTBASE/preview_$STAMP.jpg"

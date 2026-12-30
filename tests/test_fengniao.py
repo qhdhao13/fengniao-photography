@@ -577,6 +577,11 @@ class TestEosRpcWeb(Base):
         try:
             html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
             self.assertIn("/api/stream", html)
+            self.assertIn("/monitor", html)
+            mon = urllib.request.urlopen(base + "/monitor", timeout=5).read().decode()
+            self.assertIn("风鸟监视器", mon)
+            self.assertIn("apple-mobile-web-app-capable", mon)
+            self.assertIn("object-fit:contain", mon)
             st = json.loads(urllib.request.urlopen(base + "/api/status", timeout=5).read())
             self.assertEqual(st["cameramodel"], "Fake Canon EOS")
             jpg = urllib.request.urlopen(base + "/api/preview", timeout=5).read()
@@ -696,6 +701,15 @@ class TestStream(Base):
         self.assertTrue(first.startswith(b"\xff\xd8"))
         self.assertTrue(second.startswith(b"\xff\xd8"))
         self.assertIsNotNone(c.last["sharpness"])  # 第一帧算过清晰度
+
+    def test_lan_ip_and_qr_helpers(self):
+        from fengniao import webapp
+        ip = webapp.lan_ip()
+        self.assertTrue(ip is None or "." in ip)
+        lines = []
+        webapp.print_qr("http://192.168.1.2:8000/monitor", log=lines.append)
+        # 装了 qrcode 就该画出方块；没装就什么都不画（只打链接的兜底）
+        self.assertTrue(all(line.endswith("\x1b[0m") for line in lines))
 
     def test_http_stream_endpoint(self):
         import threading
