@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布 — 改名「风鸟摄影助手」（2026-12-30）
+
+- 桌面 app：风鸟摄影.app → 风鸟摄影助手.app（CFBundleName/DisplayName、窗口标题、启动器 alert 同步改名）
+- 旧 风鸟摄影.app 已删除
+
 ## 未发布 — 借 camera_live 思路：内存取帧 + 丢帧贴图，实时取景 ~16fps（2026-12-30）
 
 - eosrpc.Session.grab()：`capture_preview()` 内存取 JPEG（不落盘），5D2 紧循环 ~27fps；落盘那路只有 2-4fps

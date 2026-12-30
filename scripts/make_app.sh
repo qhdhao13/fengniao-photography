@@ -1,11 +1,11 @@
 #!/bin/bash
-# 把风鸟摄影全功能菜单打成 macOS .app（免编译，双击即用）。
+# 把风鸟摄影助手打成 macOS .app（Tkinter 图形界面）（免编译，双击即用）。
 # 用法：scripts/make_app.sh [目标目录]   # 默认 ~/Desktop
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$HOME/Desktop}"
-APP="$DEST/风鸟摄影.app"
+APP="$DEST/风鸟摄影助手.app"
 PY="${PY:-/usr/bin/python3}"
 
 rm -rf "$APP"
@@ -24,7 +24,7 @@ find "$APP/Contents/Resources/py" -name "__pycache__" -type d -exec rm -rf {} + 
 # 2) 启动器：拉一个终端窗口跑菜单（菜单是交互式的，必须有终端）
 cat > "$APP/Contents/MacOS/launcher" <<'LAUNCH'
 #!/bin/bash
-# 风鸟摄影.app 启动器：开 Tkinter 图形界面（优先用仓库里最新代码，没有就用 app 内置副本）
+# 风鸟摄影助手.app 启动器：开 Tkinter 图形界面（优先用仓库里最新代码，没有就用 app 内置副本）
 DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
 PY=/usr/bin/python3
 LOG="$HOME/Library/Logs/fengniao-app.log"
@@ -48,7 +48,7 @@ if [ -f "$DIR/py/fengniao/gui.py" ]; then
   export FENGNIAO_HOME="$DIR/py"
   exec "$PY" "$DIR/py/fengniao/gui.py"
 fi
-/usr/bin/osascript -e 'display alert "风鸟摄影" message "找不到 gui.py：仓库和 app 副本都缺，重跑 scripts/make_app.sh"' >/dev/null 2>&1
+/usr/bin/osascript -e 'display alert "风鸟摄影助手" message "找不到 gui.py：仓库和 app 副本都缺，重跑 scripts/make_app.sh"' >/dev/null 2>&1
 exit 1
 LAUNCH
 chmod +x "$APP/Contents/MacOS/launcher"
@@ -71,8 +71,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>风鸟摄影</string>
-  <key>CFBundleDisplayName</key><string>风鸟摄影</string>
+  <key>CFBundleName</key><string>风鸟摄影助手</string>
+  <key>CFBundleDisplayName</key><string>风鸟摄影助手</string>
   <key>CFBundleIdentifier</key><string>local.fengniao.photography</string>
   <key>CFBundleVersion</key><string>0.2.0</string>
   <key>CFBundleShortVersionString</key><string>0.2.0</string>

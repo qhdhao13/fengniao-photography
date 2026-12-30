@@ -142,10 +142,10 @@ fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips �
 ## 桌面 App（macOS 图形界面）
 
 ```bash
-scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影.app（Tkinter 图形界面）
+scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影助手.app（Tkinter 图形界面）
 ```
 
-双击 `风鸟摄影.app` 开一个真正的窗口（不是终端菜单）：
+双击 `风鸟摄影助手.app` 开一个真正的窗口（不是终端菜单）：
 - 左边实时取景（常驻 python-gphoto2 会话，内存取帧不落盘，实测 ~16fps，显示「帧率/延迟」），下方 全幅 / 5x / 10x 放大 + 清晰度读数
 - 快捷键：空格 拍 · +/- 缩放 · 0 全幅 · F11 全屏 · F9 隐藏右面板 · Esc 退全屏
 - 右边按钮：拍一张 / 连拍 / 构图评分 / 画质优先测光 / 普通测光 / 光圈·ISO·快门下拉 + 应用 / 预设 / 存预览 / 曝光分析 / 出片 / 堆栈 / 诊断

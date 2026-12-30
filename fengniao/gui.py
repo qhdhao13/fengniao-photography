@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""风鸟摄影 · 图形界面（Tkinter + 常驻 python-gphoto2 会话）。
+"""风鸟摄影助手 · 图形界面（Tkinter + 常驻 python-gphoto2 会话）。
 
 和网页控制台同一个数据层（fengniao.eosrpc.Session / webapp.Console）：
 - 实时取景 1.5-2fps（同一 PTP 会话里连续取帧，不是每条命令重开相机）
@@ -105,7 +105,7 @@ class SessionCamera:
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("风鸟摄影")
+        root.title("风鸟摄影助手")
         root.geometry("1240x800")
         root.minsize(980, 640)
         root.configure(bg=BG)
