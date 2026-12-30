@@ -355,6 +355,135 @@ class TestCLI(Base):
         self.assertIn("已松开快门", out)
         self.assertIn("已取回", out)
 
+    def test_zoom_help_cli(self):
+        rc, out = self.cli("zoom", "--help")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fengniao zoom", out)
+
+
+class FakeSession:
+    """假 python-gphoto2 会话：接口跟 eosrpc.Session 对齐，用于测 webapp/命令行逻辑。"""
+
+    def __init__(self):
+        self.zoom = 0
+        self.shots = 0
+        self.recorded = []
+        self.state = {"cameramodel": "Fake Canon EOS", "batterylevel": "88%", "lensname": "EF24-105",
+                      "shutterspeed": "1/125", "aperture": "8", "iso": "400",
+                      "autoexposuremode": "Manual", "exposurecompensation": "0",
+                      "eosmoviemode": "1", "availableshots": "100", "shuttercounter": "1"}
+
+    def preview(self, path, zoom=None):
+        from PIL import Image
+        if zoom is not None:
+            self.zoom = int(zoom)
+        Image.new("RGB", (64, 48), (self.zoom * 10, 80, 120)).save(path)
+        return path
+
+    def capture(self, path, timeout=15.0):
+        self.shots += 1
+        with open(path, "wb") as fh:
+            fh.write(b"fakejpeg")
+        return path
+
+    def record(self, seconds, out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+        p = os.path.join(out_dir, "MVI_0001.MOV")
+        with open(p, "wb") as fh:
+            fh.write(b"fakemov")
+        self.recorded.append((seconds, p))
+        return p
+
+    def get(self, name):
+        return self.state.get(name, "")
+
+    def set(self, name, value):
+        self.state[name] = str(value)
+
+    def choices(self, name):
+        return {"shutterspeed": ["1/125", "1/60"], "aperture": ["4", "8"], "iso": ["400", "800"]}.get(name, [])
+
+    def status(self):
+        st = dict(self.state)
+        st["zoom"] = self.zoom
+        st["movie_dial"] = st.get("eosmoviemode") == "1"
+        return st
+
+
+class TestEosRpcWeb(Base):
+    def test_sharpness_orders(self):
+        from PIL import Image, ImageFilter
+        from fengniao.eosrpc import sharpness
+        d = os.path.join(self.tmp, "s")
+        os.makedirs(d)
+        img = Image.new("RGB", (200, 150), (128, 128, 128))
+        for x in range(0, 200, 4):
+            for y in range(0, 150, 4):
+                img.putpixel((x, y), (255, 255, 255))
+        sharp_path = os.path.join(d, "sharp.png")
+        img.save(sharp_path)
+        blur_path = os.path.join(d, "blur.png")
+        img.filter(ImageFilter.GaussianBlur(6)).save(blur_path)
+        self.assertGreater(sharpness(sharp_path), sharpness(blur_path))
+
+    def test_console_preview_zoom(self):
+        from fengniao.webapp import Console
+        fs = FakeSession()
+        c = Console(fs, os.path.join(self.tmp, "out"))
+        data = c.preview_bytes()
+        self.assertTrue(data.startswith(b"\xff\xd8"))  # JPEG 魔数
+        c.preview_bytes(5)
+        self.assertEqual(fs.zoom, 5)
+        self.assertEqual(c.status()["zoom"], 5)
+        with self.assertRaises(ValueError):
+            c.preview_bytes(3)
+
+    def test_console_param_guard(self):
+        from fengniao.webapp import Console
+        c = Console(FakeSession(), os.path.join(self.tmp, "out"))
+        self.assertEqual(c.set_param("iso", "800"), "800")
+        with self.assertRaises(ValueError):
+            c.set_param("eosremoterelease", "Press Full MF")
+
+    def test_console_shoot_and_record(self):
+        from fengniao.webapp import Console
+        fs = FakeSession()
+        c = Console(fs, os.path.join(self.tmp, "out"))
+        p = c.shoot()
+        self.assertTrue(os.path.exists(p))
+        self.assertEqual(fs.shots, 1)
+        v = c.record(2)
+        self.assertTrue(v.endswith(".MOV"))
+        self.assertEqual(fs.recorded[0][0], 2.0)
+
+    def test_http_endpoints(self):
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from fengniao.webapp import Console, make_handler
+        fs = FakeSession()
+        c = Console(fs, os.path.join(self.tmp, "out"))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        try:
+            html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+            self.assertIn("/api/preview", html)
+            st = json.loads(urllib.request.urlopen(base + "/api/status", timeout=5).read())
+            self.assertEqual(st["cameramodel"], "Fake Canon EOS")
+            jpg = urllib.request.urlopen(base + "/api/preview", timeout=5).read()
+            self.assertTrue(jpg.startswith(b"\xff\xd8"))
+            req = urllib.request.Request(base + "/api/zoom?level=5", method="POST")
+            self.assertEqual(json.loads(urllib.request.urlopen(req, timeout=5).read())["zoom"], 5)
+            req = urllib.request.Request(base + "/api/shoot", method="POST")
+            self.assertIn("file", json.loads(urllib.request.urlopen(req, timeout=5).read()))
+            self.assertEqual(fs.shots, 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

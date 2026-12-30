@@ -84,6 +84,12 @@ fengniao bulb 45 --out ~/Pictures/风鸟摄影/bulb      # 佳能 EOS BULB 45 �
 fengniao stack trails ~/Pictures/风鸟摄影/stars      # 星轨（逐像素取亮）
 fengniao stack stars  ~/Pictures/风鸟摄影/stars      # 星空堆栈降噪（求平均）
 fengniao stack deflicker ~/Pictures/风鸟摄影/cloud   # 亮度归一（压闪烁），输出到 deflickered/
+
+# 实时取景放大对焦 / 录像 / 网页控制台（需 pip install --user gphoto2）
+fengniao zoom 5                        # 实时取景放大 5x（10 也有效），打印清晰度
+fengniao focus --level 5 --seconds 20  # 对焦辅助：每秒 2-3 帧清晰度读数，拧对焦环看数字
+fengniao movie 5 --out ~/Pictures/风鸟摄影/movie   # 录 5 秒 MOV（机身转盘要拨到摄像机图标档）
+fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 看取景/放大/拍摄/录像
 ```
 
 ### 场景预设

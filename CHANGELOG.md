@@ -1,5 +1,17 @@
 # Changelog
 
+## 未发布 — 实时取景放大 / 对焦辅助 / 录像 / 网页控制台（2026-12-30）
+
+- 新增 python-gphoto2 直连会话 `fengniao/eosrpc.py`：gphoto2 CLI 每条命令一个进程一个新会话，
+  5D2 上「先取过一帧实时取景再设 eoszoom」要在同一会话里才生效；python-gphoto2 还能收事件、直接取文件
+  （可选依赖：`python3 -m pip install --user gphoto2`）
+- `fengniao zoom [0|5|10]`：实时取景放大取一帧 + 拉普拉斯方差清晰度（5D2 实测 5/10 有效，别的值不报错也不放大）
+- `fengniao focus [--level 5] [--seconds 20]`：放大对焦辅助，每 0.4s 一帧打印清晰度，拧对焦环看数字升
+- `fengniao movie <秒>`：录像 + 取回 MOV；5D2 的 eosmoviemode 只能手拨转盘到摄像机图标档，PTP 设 -110
+- `fengniao web [--port 8000]`：本地网页控制台（纯标准库 http.server），实时取景/5x/10x/清晰度/电量/模式，
+  可改快门光圈 ISO、拍一张、录像
+- 测试 42 → 48（清晰度排序、Console 放大与参数白名单、拍摄/录像、HTTP 端点、zoom --help）
+
 ## 未发布 — 真机 5D2 实测修复（2026-12-30）
 
 第一次接真机 Canon EOS 5D Mark II 跑通，修了 7 处 mock 测不出来的坑：

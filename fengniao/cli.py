@@ -193,6 +193,75 @@ def cmd_bulb(cam, args):
     return 0
 
 
+def cmd_zoom(cam, args):
+    """实时取景放大（5D2: 5x/10x 有效）+ 清晰度读数。"""
+    from .eosrpc import EosError, Session, sharpness
+    out = args.out or os.path.join(HOME_OUT, time.strftime("zoom_%H%M%S.jpg"))
+    os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+    try:
+        with Session() as s:
+            s.preview(out, zoom=args.level)
+    except EosError as e:
+        print(f"✗ {e}")
+        return 1
+    print(f"取景 {args.level}x: {out} ({os.path.getsize(out) / 1e3:.0f}KB) 清晰度 {sharpness(out):.1f}")
+    return 0
+
+
+def cmd_focus(cam, args):
+    """放大对焦辅助：每 0.4s 取一帧，打印清晰度（拉普拉斯方差），拧对焦环看数字升。"""
+    from .eosrpc import EosError, Session, sharpness
+    tmp = os.path.join(HOME_OUT, "_focus_tmp.jpg")
+    os.makedirs(HOME_OUT, exist_ok=True)
+    best = 0.0
+    try:
+        with Session() as s:
+            print(f"放大 {args.level}x 清晰度读数：拧对焦环，数字越大越清晰（{args.seconds:.0f}s）")
+            t0, i = time.time(), 0
+            while time.time() - t0 < args.seconds:
+                s.preview(tmp, zoom=args.level)
+                sc = sharpness(tmp)
+                i += 1
+                peak = " ★新高" if sc > best else ""
+                best = max(best, sc)
+                print(f"  #{i} 清晰度 {sc:8.1f}{peak}")
+                time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print("已结束")
+    except EosError as e:
+        print(f"✗ {e}")
+        return 1
+    print(f"最高清晰度 {best:.1f}")
+    return 0
+
+
+def cmd_movie(cam, args):
+    """录像：机身转盘必须在摄像档（摄像机图标）。"""
+    from .eosrpc import EosError, Session
+    outdir = args.out or os.path.join(HOME_OUT, "movie")
+    print(f"录像 {args.seconds}s …")
+    try:
+        with Session() as s:
+            dest = s.record(args.seconds, outdir)
+    except EosError as e:
+        print(f"✗ {e}")
+        return 1
+    print(f"已录: {dest} ({os.path.getsize(dest) / 1e6:.1f}MB)")
+    return 0
+
+
+def cmd_web(cam, args):
+    """本地网页控制台（实时取景/放大对焦/拍摄/录像）。"""
+    from .eosrpc import EosError
+    from .webapp import serve
+    try:
+        serve(host=args.host, port=args.port, outdir=args.out or os.path.join(HOME_OUT, "web"))
+    except EosError as e:
+        print(f"✗ {e}")
+        return 1
+    return 0
+
+
 def cmd_video(cam, args):
     try:
         video.make_video(args.dir, fps=args.fps, out=args.out, target_seconds=args.target_seconds,
@@ -370,6 +439,28 @@ def build_parser():
     pb.add_argument("--out")
     pb.add_argument("--no-download", dest="download", action="store_false")
     pb.set_defaults(func=cmd_bulb, download=True)
+
+    pz = sub.add_parser("zoom", help="实时取景放大（5/10 倍）+ 清晰度读数")
+    pz.add_argument("level", nargs="?", type=int, default=5, choices=[0, 5, 10])
+    pz.add_argument("--out")
+    pz.set_defaults(func=cmd_zoom)
+
+    pf = sub.add_parser("focus", help="放大对焦辅助（清晰度实时读数）")
+    pf.add_argument("--level", type=int, default=5, choices=[0, 5, 10])
+    pf.add_argument("--seconds", type=float, default=20)
+    pf.add_argument("--interval", type=float, default=0.4)
+    pf.set_defaults(func=cmd_focus)
+
+    pm = sub.add_parser("movie", help="录像（机身转盘需在摄像档）")
+    pm.add_argument("seconds", type=float)
+    pm.add_argument("--out")
+    pm.set_defaults(func=cmd_movie)
+
+    pw = sub.add_parser("web", help="本地网页控制台（实时取景/放大对焦/拍摄/录像）")
+    pw.add_argument("--host", default="127.0.0.1")
+    pw.add_argument("--port", type=int, default=8000)
+    pw.add_argument("--out")
+    pw.set_defaults(func=cmd_web)
 
     pv = sub.add_parser("video", help="帧目录 -> mp4")
     pv.add_argument("dir")
