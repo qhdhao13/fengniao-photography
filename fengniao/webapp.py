@@ -92,6 +92,33 @@ startStream(); refreshStatus();
 """
 
 
+LOGIN = """<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>风鸟摄影 · 输入 PIN</title>
+<style>
+body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+ background:#111;color:#ddd;font:16px -apple-system,"PingFang SC",sans-serif}
+form{background:#1b1b1b;padding:28px 26px;border-radius:14px;text-align:center;min-width:240px}
+h1{font-size:18px;margin:0 0 14px;font-weight:600}
+input{font-size:26px;letter-spacing:10px;width:150px;text-align:center;padding:8px;
+ background:#222;color:#fff;border:1px solid #444;border-radius:8px}
+button{margin-top:14px;width:100%;background:#2b6cb0;border:0;color:#fff;padding:10px;border-radius:8px;font-size:16px}
+.err{color:#f56565;font-size:14px;margin-top:10px;min-height:18px}
+</style></head><body>
+<form method="post" action="/login">
+<h1>风鸟摄影 · 输入 PIN</h1>
+<input name="pin" inputmode="numeric" autofocus maxlength="8" autocomplete="off" placeholder="••••">
+<input type="hidden" name="next" value="__NEXT__">
+<button type="submit">进入</button>
+<div class="err">__ERR__</div>
+</form></body></html>"""
+
+
+def login_page(next_path: str, err: str = "") -> str:
+    return LOGIN.replace("__NEXT__", next_path).replace("__ERR__", err)
+
+
 class Console:
     """线程安全的控制台后端（网页和测试共用）。"""
 
@@ -252,17 +279,37 @@ def print_qr(url: str, log=print):
         log("".join("\x1b[7m  " if c else "  " for c in row) + "\x1b[0m")
 
 
-def make_handler(console: Console):
+def make_handler(console: Console, pin: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        _extra_headers = ()
 
         def _send(self, code: int, body: bytes, ctype: str = "application/json"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            for k, v in self._extra_headers:
+                self.send_header(k, v)
+            self._extra_headers = ()
             self.end_headers()
             self.wfile.write(body)
+
+        def _cookie_ok(self) -> bool:
+            for part in self.headers.get("Cookie", "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "fn_pin" and v == pin:
+                    return True
+            return False
+
+        def _authed(self, q) -> bool:
+            if not pin:
+                return True
+            return self._cookie_ok() or q.get("pin", [None])[0] == pin
+
+        def _set_pin_cookie(self):
+            self._extra_headers = (("Set-Cookie", f"fn_pin={pin}; Max-Age=86400; Path=/; SameSite=Lax"),)
 
         def _json(self, obj, code=200):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode())
@@ -271,6 +318,14 @@ def make_handler(console: Console):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             try:
+                if pin and q.get("pin", [None])[0] == pin:
+                    self._set_pin_cookie()
+                if not self._authed(q):
+                    if u.path in ("/", "/monitor"):
+                        self._send(200, login_page(u.path).encode(), "text/html; charset=utf-8")
+                    else:
+                        self._json({"error": "需要 PIN：先在浏览器打开首页输入"}, 401)
+                    return
                 if u.path == "/monitor":
                     self._send(200, MONITOR.encode(), "text/html; charset=utf-8")
                 elif u.path == "/":
@@ -308,6 +363,26 @@ def make_handler(console: Console):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             try:
+                if u.path == "/login":
+                    n = int(self.headers.get("Content-Length", "0") or 0)
+                    form = parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+                    nxt = form.get("next", ["/"])[0]
+                    if not nxt.startswith("/") or nxt.startswith("//"):
+                        nxt = "/"
+                    if pin and form.get("pin", [""])[0] == pin:
+                        self.send_response(302)
+                        self.send_header("Location", nxt)
+                        self.send_header("Set-Cookie", f"fn_pin={pin}; Max-Age=86400; Path=/; SameSite=Lax")
+                        self.end_headers()
+                    else:
+                        self._send(200, login_page(nxt, "PIN 不对，再试一次").encode(),
+                                   "text/html; charset=utf-8")
+                    return
+                if pin and q.get("pin", [None])[0] == pin:
+                    self._set_pin_cookie()
+                if not self._authed(q):
+                    self._json({"error": "需要 PIN：先在浏览器打开首页输入"}, 401)
+                    return
                 if u.path == "/api/shoot":
                     self._json({"file": console.shoot()})
                 elif u.path == "/api/record":
@@ -325,16 +400,18 @@ def make_handler(console: Console):
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, outdir: str = None, log=print,
-          allow_movie: bool = True):
+          allow_movie: bool = True, pin: str | None = None):
     outdir = outdir or os.path.expanduser("~/Pictures/风鸟摄影/web")
     with Session() as s:
         console = Console(s, outdir, allow_movie=allow_movie)
-        srv = ThreadingHTTPServer((host, port), make_handler(console))
+        srv = ThreadingHTTPServer((host, port), make_handler(console, pin=pin))
         log(f"控制台 http://{host}:{port} （成片目录 {outdir}，Ctrl-C 退出）")
+        if pin:
+            log(f"PIN：{pin}（浏览器首次打开要输一次；二维码/链接里已带）")
         if host in ("0.0.0.0", "::", ""):
             ip = lan_ip()
             if ip:
-                url = f"http://{ip}:{port}/monitor"
+                url = f"http://{ip}:{port}/monitor" + (f"?pin={pin}" if pin else "")
                 log(f"iPad/手机监视器（同一 Wi-Fi）：{url}")
                 print_qr(url, log=log)
             else:

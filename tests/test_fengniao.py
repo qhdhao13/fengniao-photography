@@ -562,6 +562,48 @@ class TestEosRpcWeb(Base):
         self.assertTrue(v.endswith(".MOV"))
         self.assertEqual(fs.recorded[0][0], 2.0)
 
+    def test_pin_auth(self):
+        """--lan 的 PIN：没输过一个 API 都不给；链接/二维码带 pin 自动放行并种 cookie。"""
+        import threading
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from fengniao.webapp import Console, make_handler
+        c = Console(FakeSession(), os.path.join(self.tmp, "outp"))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c, pin="2468"))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+            self.assertIn("输入 PIN", html)
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/api/status", timeout=5)
+            self.assertEqual(cm.exception.code, 401)
+            data = urllib.parse.urlencode({"pin": "0000", "next": "/"}).encode()
+            html = urllib.request.urlopen(base + "/login", data=data, timeout=5).read().decode()
+            self.assertIn("PIN 不对", html)
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            try:
+                urllib.request.build_opener(NoRedirect).open(
+                    base + "/login", data=urllib.parse.urlencode({"pin": "2468", "next": "/monitor"}).encode(),
+                    timeout=5)
+                self.fail("对的 PIN 应该 302")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 302)
+                self.assertIn("fn_pin=2468", e.headers.get("Set-Cookie", ""))
+            req = urllib.request.Request(base + "/api/status", headers={"Cookie": "fn_pin=2468"})
+            self.assertEqual(json.loads(urllib.request.urlopen(req, timeout=5).read())["cameramodel"],
+                             "Fake Canon EOS")
+            mon = urllib.request.urlopen(base + "/monitor?pin=2468", timeout=5)
+            self.assertIn("风鸟监视器", mon.read().decode())
+            self.assertIn("fn_pin=2468", mon.headers.get("Set-Cookie", ""))
+        finally:
+            srv.shutdown()
+
     def test_http_endpoints(self):
         import threading
         import urllib.request
@@ -660,6 +702,39 @@ class TestPgCamera(Base):
         self.assertEqual(len(files), 1)
         self.assertTrue(files[0].endswith(".jpg"))
         self.assertGreater(os.path.getsize(files[0]), 100)
+
+    def test_capture_raw_plus_l_saves_cr2_sibling(self):
+        """机身设 RAW + L：管线拿 JPG，同名 .CR2 另存同目录（PIL 读不了 CR2）。"""
+        cam = _pgcam()
+        self.assertTrue(cam.set_config("/main/capturesettings/imageformat", "RAW + L"))
+        os.environ["MOCK_BUSY"] = "0"
+        files = cam.capture(os.path.join(self.tmp, "raw.%C"))
+        self.assertEqual(len(files), 2, files)
+        jpg = [f for f in files if f.lower().endswith(".jpg")]
+        raw = [f for f in files if f.upper().endswith(".CR2")]
+        self.assertEqual(len(jpg), 1, files)
+        self.assertEqual(len(raw), 1, files)
+        self.assertEqual(os.path.splitext(jpg[0])[0], os.path.splitext(raw[0])[0])
+        self.assertEqual(files[0], jpg[0])  # JPG 排第一个 = 给管线的
+
+    def test_raw_peer_converts_cr2_when_capture_returns_cr2(self):
+        """真机实测：RAW+L 的 JPG 要 20s+ 才落卡 → 只拿到 CR2 时用 sips 转满像素 JPEG 给管线。"""
+        cam = _pgcam()
+        cam._raw_mode = True
+        calls = []
+
+        def fake_sips(src, dst):
+            calls.append(("sips", src, dst))
+            with open(dst, "wb") as fh:
+                fh.write(b"\xff\xd8jpg")
+            return dst
+        cam._cr2_to_jpeg = fake_sips
+        mc = cam._open()
+        out = cam._with_raw_peer(mc, mc.folder, "IMG_9999.CR2", os.path.join(self.tmp, "z.cr2"))
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(len(out), 2, out)
+        self.assertTrue(out[0].endswith(".jpg"))
+        self.assertTrue(out[1].endswith(".cr2"))
 
     def test_capture_busy_falls_back_to_eos_release(self):
         """5D2 真机：PTP capture 报 -110 → 走 eosremoterelease（半按→全按→取新文件→松开）。"""

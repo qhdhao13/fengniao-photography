@@ -98,6 +98,7 @@ fengniao movie 5 --out ~/Pictures/风鸟摄影/movie   # 录 5 秒 MOV（机身�
 fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 看取景/放大/拍摄/录像
 fengniao web --no-movie                # 同上但不显示/不允许录像
 fengniao web --lan --no-movie          # 监听 0.0.0.0：打印局域网地址+二维码，iPad/手机开 /monitor 当监视器
+fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips 现场从 CR2 解满像素），CR2 同目录另存
 ```
 
 ### 场景预设
@@ -129,6 +130,14 @@ fengniao web --lan --no-movie          # 监听 0.0.0.0：打印局域网地址+
 - 失败重试：单张失败自动重置相机重试 3 次，掉线会等相机回来；每帧记一行 `timelapse.csv`。
 - `--adapt N`：每 N 帧重跑一次闭环测光，适合日落/天亮这类亮度持续变化的场景。
 - 实际间隔被拉长（单张耗时 > 间隔）会警告，不会谎报。
+
+### RAW + L（存档 RAW，流程照样跑）
+
+`fengniao set imageformat "RAW + L"` 后，每次拍摄会存两个文件：`xxx.cr2`（25MB，留档）和 `xxx.jpg`（满像素 JPEG，给 analyze/测光/堆栈/网页用）。JPEG 是拍完用 macOS 自带 `sips` 从 CR2 现解的——5D2 自己那张 JPG 要 20 秒以上才写进卡，等不起。Linux 上没有 sips，就只存 CR2，需要自己转（dcraw/darktable）。拍完想回 JPEG 档：`fengniao set imageformat L`。
+
+### 网页 PIN（--lan 时）
+
+`fengniao web --lan` 默认随机 4 位 PIN（终端打印，二维码和链接里带 `?pin=`，扫码免输）；想固定用 `--pin 1234`。没带 PIN 的 API 一律 401，首页要先输 PIN。**不加 `--lan` 时默认只听 127.0.0.1，无 PIN 也没人能连。**
 
 ## 桌面 App（macOS）
 

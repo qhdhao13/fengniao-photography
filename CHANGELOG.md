@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布 — RAW+L 支持 + 网页 PIN（2026-12-30）
+
+- RAW+L：`_raw_mode` 探测 imageformat=RAW*；主文件是 CR2 时用 macOS `sips` 现场转满像素 JPEG（5616x3744）
+  给管线，CR2 同目录保留（真机实测 5D2 的 JPG 要 >20s 才落卡，等不起）；主文件是 JPG 时顺带取回同名 CR2
+- 修 `find_key` 偶发漏节点导致 RAW 探测漏判：`_raw_enabled` 再退回 widget 名读
+- 网页 PIN：`web --lan` 自动随机 4 位 / `--pin` 指定；首页登录页（POST /login）、cookie `fn_pin`、
+  无凭据的 /api/* 返回 401；二维码与链接带 `?pin=` 扫码直进
+- 测试 66 → 69
+
 ## 未发布 — iPad/手机当监视器（web --lan + /monitor）（2026-12-30）
 
 - `fengniao web --lan`：监听 0.0.0.0，启动时打印局域网地址 `http://<IP>:8000/monitor` 和终端二维码

@@ -238,6 +238,7 @@ class PgCamera:
         timeout = timeout or 60
         outdir = os.path.dirname(os.path.abspath(path)) or "."
         os.makedirs(outdir, exist_ok=True)
+        self._raw_mode = self._raw_enabled()  # 机身设了 RAW+L 就顺带把 .CR2 也取回
         if not self._prefer_release:
             got = self._capture_plain(path) if download else self._capture_plain_trigger()
             if got is not None:
@@ -250,6 +251,74 @@ class PgCamera:
         if download and created:
             self._prefer_release = True
         return created
+
+    def _raw_enabled(self) -> bool:
+        """机身 imageformat 是不是 RAW 开头（RAW / RAW+L 等）。
+
+        find_key 靠遍历配置树，偶尔会因 PTP 抖动漏节点 → 再退回直接用 widget 名读。
+        """
+        for key in (self.find_key("imageformat"), "imageformat"):
+            if not key:
+                continue
+            try:
+                if str(self.get_config(key).current).strip().upper().startswith("RAW"):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _save_sibling_raw(self, cam, folder, names, main_name, dest):
+        """RAW+L 时抓同名 .CR2 存到 dest 同目录（JPG 留给 analyze/测光管线用）。"""
+        stem = os.path.splitext(main_name)[0]
+        raw = next((n for n in names
+                    if os.path.splitext(n)[0] == stem and n.lower().endswith((".cr2", ".crw"))), None)
+        if not raw:
+            return None
+        rdst = os.path.splitext(dest)[0] + os.path.splitext(raw)[1].upper()
+        for attempt in range(2):  # 25MB 的 CR2 刚拍完可能还在写卡，失败等一下再试
+            try:
+                cf = self.gp.CameraFile()
+                cam.file_get(folder, raw, self.gp.GP_FILE_TYPE_NORMAL, cf, self._ctx)
+                cf.save(rdst)
+                if os.path.exists(rdst) and os.path.getsize(rdst) > 0:
+                    return rdst
+            except Exception:
+                time.sleep(1.0)
+        return None
+
+    def _with_raw_peer(self, cam, folder, main_name: str, dest: str) -> list:
+        """RAW+L 收尾：返回给管线的文件列表（JPG 打头）。
+
+        实测 5D2 的 RAW+L 里 JPG 要 20 秒以上才落卡，等不起 → 主文件是 CR2 时用 sips
+        （macOS ImageIO 的 RAW 解码）现场转满像素 JPEG；主文件是 JPG 时顺带把 CR2 也取回。
+        """
+        out = [dest]
+        if not getattr(self, "_raw_mode", False):
+            return out
+        if main_name.lower().endswith((".cr2", ".crw")):
+            jpg = os.path.splitext(dest)[0] + ".jpg"
+            if self._cr2_to_jpeg(dest, jpg):
+                out.insert(0, jpg)
+        elif main_name.lower().endswith((".jpg", ".jpeg")):
+            raw = self._save_sibling_raw(cam, folder, self._list_files()[1], main_name, dest)
+            if raw:
+                out.append(raw)
+        return out
+
+    def _cr2_to_jpeg(self, raw_path: str, jpg_path: str):
+        """macOS `sips` 把 .CR2 解成满像素 JPEG（5616x3744，约 4MB）；非 macOS 或失败返回 None。"""
+        import shutil
+        import subprocess
+        sips = shutil.which("sips") or ("/usr/bin/sips" if os.path.exists("/usr/bin/sips") else None)
+        if not sips:
+            return None
+        try:
+            subprocess.run([sips, "-s", "format", "jpeg", "-s", "formatOptions", "95",
+                            raw_path, "--out", jpg_path],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        except Exception:
+            return None
+        return jpg_path if os.path.exists(jpg_path) and os.path.getsize(jpg_path) > 0 else None
 
     def _dest_for(self, path: str, ext: str) -> str:
         if "%C" in path:
@@ -274,16 +343,16 @@ class PgCamera:
             return None
         name = str(fp.name)
         folder = str(fp.folder)
-        dest = self._dest_for(path, os.path.splitext(name)[1])
         if not name or name in before:
             return None
+        dest = self._dest_for(path, os.path.splitext(name)[1])
         cf = self.gp.CameraFile()
         try:
             cam.file_get(folder, name, self.gp.GP_FILE_TYPE_NORMAL, cf, self._ctx)
         except Exception:
             return None
         cf.save(dest)
-        return [dest]
+        return self._with_raw_peer(cam, folder, name, dest)
 
     def _capture_release(self, path: str, download: bool, timeout: int = 60):
         """佳能 EOS 遥控快门：半按 -> 全按 -> 等新文件 -> 取回 -> 松开。没 eosremoterelease 返回 None。"""
@@ -304,11 +373,14 @@ class PgCamera:
             new = self._wait_new_file(folder, before, timeout)
             if not new:
                 return []
-            dest = self._dest_for(path, os.path.splitext(new)[1])
+            names_now = self._list_files()[1]
+            created = [n for n in names_now if n not in before] or [new]
+            main = next((n for n in created if n.lower().endswith((".jpg", ".jpeg"))), created[-1])
+            dest = self._dest_for(path, os.path.splitext(main)[1])
             cf = self.gp.CameraFile()
-            cam.file_get(folder, new, self.gp.GP_FILE_TYPE_NORMAL, cf, self._ctx)
+            cam.file_get(folder, main, self.gp.GP_FILE_TYPE_NORMAL, cf, self._ctx)
             cf.save(dest)
-            return [dest]
+            return self._with_raw_peer(cam, folder, main, dest)
         finally:
             self._set_choice(key, RELEASE_LABELS)
 

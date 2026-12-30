@@ -24,7 +24,7 @@ GP_WIDGET_DATE = 8
 
 _PATHS = {
     "/main/capturesettings": ["aperture", "iso", "shutterspeed", "autoexposuremode",
-                              "exposurecompensation", "whitebalance", "imagequality"],
+                              "exposurecompensation", "whitebalance", "imagequality", "imageformat"],
     "/main/settings": ["eosremoterelease", "eventmode", "eoszoom"],
     "/main/status": ["cameramodel", "serialnumber", "batterylevel", "shuttercounter",
                      "lensname", "storagespace", "deviceversion", "manufacturer"],
@@ -38,6 +38,7 @@ _CHOICES = {
     "exposurecompensation": ["0"],
     "whitebalance": ["Auto", "Daylight"],
     "imagequality": ["Fine", "Normal"],
+    "imageformat": ["L", "M", "S", "RAW + L"],
     "eosremoterelease": ["None", "Press Half MF", "Press Full MF", "Release Full"],
 }
 
@@ -146,6 +147,7 @@ class Camera:
             "exposurecompensation": "0",
             "whitebalance": "Auto",
             "imagequality": "Fine",
+            "imageformat": "L",
             "eosremoterelease": "None",
             "eventmode": "0",
             "eoszoom": "0",
@@ -199,8 +201,12 @@ class Camera:
     # ---- 目录/文件 ----
     def _new_file(self):
         n = len(self.files) + 1
-        self.files.append(f"IMG_{n:04d}.JPG")
-        return self.files[-1]
+        jpg = f"IMG_{n:04d}.JPG"
+        self.files.append(jpg)
+        if str(self.config.get("imageformat", "")).startswith("RAW"):
+            # RAW+L：同一张既出 .CR2 又出 .JPG（真机就是这样）
+            self.files.append(f"IMG_{n:04d}.CR2")
+        return jpg
 
     def folder_list_folders(self, base, ctx=None):
         return [("100EOS5D", "EOS5D")]
