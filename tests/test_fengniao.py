@@ -762,6 +762,19 @@ class TestPgCamera(Base):
             os.environ["FENGNIAO_GPHOTO2"] = MOCK
 
 
+class TestGui(Base):
+    def test_gui_module_imports(self):
+        """GUI 模块（Tkinter）能 import；SessionCamera 适配器在（离线环境不实例化窗口）。"""
+        from fengniao import gui
+        self.assertTrue(callable(gui.App))
+        self.assertTrue(callable(gui.SessionCamera))
+        self.assertTrue(gui.FN[-1].endswith("bin/fengniao"))
+
+    def test_gui_uses_repo_or_bundled_project(self):
+        from fengniao import gui
+        self.assertTrue(os.path.exists(os.path.join(gui.PROJ, "bin", "fengniao")))
+
+
 class TestStream(Base):
     def test_stream_frames_yield_jpeg(self):
         from fengniao.webapp import Console

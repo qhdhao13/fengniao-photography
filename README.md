@@ -139,13 +139,20 @@ fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips �
 
 `fengniao web --lan` 默认 PIN 是 `1102`（终端打印，二维码和链接里带 `?pin=`，扫码免输）；想换用 `--pin 5678`。没带 PIN 的 API 一律 401，首页要先输 PIN。**不加 `--lan` 时默认只听 127.0.0.1，无 PIN 也没人能连。**
 
-## 桌面 App（macOS）
+## 桌面 App（macOS 图形界面）
 
 ```bash
-scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影.app（全功能菜单，不含录像）
+scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影.app（Tkinter 图形界面）
 ```
 
-双击 app 会开一个终端窗口跑 17 项功能菜单（网页控制台 / 预览 / 放大对焦 / 拍摄 / 画质测光 / 延时 / BULB / 参数 / 预设 / 出片 / 堆栈 / 构图评分 / 冒烟）。app 里的 `menu.sh` 是 `scripts/fengniao_menu.sh` 的副本，改了菜单重跑 `make_app.sh`；`风鸟摄影.app/Contents/MacOS/launcher --print-menu` 可查菜单路径。
+双击 `风鸟摄影.app` 开一个真正的窗口（不是终端菜单）：
+- 左边实时取景（常驻 python-gphoto2 会话，约 1.5–2 fps），下方 全幅 / 5x / 10x 放大 + 清晰度读数
+- 右边按钮：拍一张 / 连拍 / 构图评分 / 画质优先测光 / 普通测光 / 光圈·ISO·快门下拉 + 应用 / 预设 / 存预览 / 曝光分析 / 出片 / 堆栈 / 诊断
+- 顶部状态条：型号、模式、光圈、ISO、快门、电量、镜头；底部日志
+- BULB / 延时 / 对焦辅助 / 真机冒烟 / 网页控制台 / 终端菜单：这些要独占相机的会先释放 GUI 会话再开终端窗口跑，跑完点「重连相机」
+- 也可以直接 `python3 fengniao/gui.py` 启动；`FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py` 是自检模式（跑 8 秒退出并打印取景帧数）
+
+实现要点（踩过的坑）：app 里的 launcher 强制 arm64（LaunchServices 默认用 Rosetta 起，arm64 的 numpy 轮子 dlopen 会挂）；numpy/PIL/gphoto2 三个包拷进 app 的 `Contents/Resources/py/pydeps`（LaunchServices 进程读不了 `~/Library/Python`，那边软链外置卷被 TCC 拦）；启动日志在 `~/Library/Logs/fengniao-app.log`。终端菜单 `scripts/fengniao_menu.sh` 也打进 `Resources/menu.sh` 当兜底。
 
 ## 让 AI 智能体接管
 

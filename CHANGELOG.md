@@ -1,5 +1,18 @@
 # Changelog
 
+## 未发布 — 桌面 app 改成真图形界面（Tkinter）（2026-12-30）
+
+- 新增 `fengniao/gui.py`：Tkinter 窗口 app（实时取景 + 放大 + 清晰度、拍摄/连拍、画质优先/普通测光、
+  光圈/ISO/快门下拉、预设、构图评分、存预览、曝光分析、出片、堆栈、诊断、BULB/延时/对焦/冒烟/网页/菜单）
+  - 复用 eosrpc.Session + webapp.Console 常驻会话，取景 1.5-2fps（不是每条命令重开相机）
+  - `SessionCamera` 适配器让 exposure.auto_expose / presets 直接用这个会话
+  - 要独占相机的任务：释放会话 → 开终端窗口跑 → 「重连相机」按钮
+  - 线程安全的 UI 队列（Tk 不能从工作线程调）、SIGTERM 干净退出（finally 关会话）
+- `eosrpc.Session.capture` 半按前遇 -110 重试 3 次（取景刚刷完偶尔 busy）
+- `scripts/make_app.sh`：launcher 改成起 GUI；强制 arm64；numpy/PIL/gphoto2 拷进 app 的 pydeps；
+  日志落 ~/Library/Logs/fengniao-app.log
+- 测试 69 → 71
+
 ## 未发布 — RAW+L 支持 + 网页 PIN（默认 1102）（2026-12-30）
 
 - RAW+L：`_raw_mode` 探测 imageformat=RAW*；主文件是 CR2 时用 macOS `sips` 现场转满像素 JPEG（5616x3744）

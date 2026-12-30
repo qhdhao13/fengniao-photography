@@ -134,7 +134,14 @@ class Session:
                 half: str = "Press Half MF") -> str:
         """5D2 上 gp capture 报 -110 PTP busy，所以走遥控快门半按→全按，再取卡上新出的那张。"""
         folder, before = self._list_files()
-        self.set(RELEASE, half)
+        for attempt in range(3):  # 取景刚刷完时偶尔 -110 I/O in progress，等半秒重试
+            try:
+                self.set(RELEASE, half)
+                break
+            except EosError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.6)
         time.sleep(0.3)
         self.set(RELEASE, press)
         name = None

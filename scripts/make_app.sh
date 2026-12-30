@@ -11,31 +11,59 @@ PY="${PY:-/usr/bin/python3}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# 1) 菜单脚本装进 bundle（脱离桌面的 .command 也能用）
+# 1) 菜单脚本（终端菜单兜底）+ 自带的 python 副本（脱离仓库也能跑）
 install -m 755 "$HERE/scripts/fengniao_menu.sh" "$APP/Contents/Resources/menu.sh"
+mkdir -p "$APP/Contents/Resources/py"
+cp -R "$HERE/fengniao" "$APP/Contents/Resources/py/fengniao"
+cp -R "$HERE/bin" "$APP/Contents/Resources/py/bin"
+mkdir -p "$APP/Contents/Resources/py/scripts" "$APP/Contents/Resources/py/tests"
+cp "$HERE/scripts/fengniao_menu.sh" "$APP/Contents/Resources/py/scripts/"
+cp "$HERE/tests/live_smoke.py" "$APP/Contents/Resources/py/tests/"
+find "$APP/Contents/Resources/py" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 
 # 2) 启动器：拉一个终端窗口跑菜单（菜单是交互式的，必须有终端）
 cat > "$APP/Contents/MacOS/launcher" <<'LAUNCH'
 #!/bin/bash
-# 风鸟摄影.app 启动器：在终端窗口里跑 menus.sh 全功能菜单
+# 风鸟摄影.app 启动器：开 Tkinter 图形界面（优先用仓库里最新代码，没有就用 app 内置副本）
 DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
-MENU="$DIR/menu.sh"
-if [ "${1:-}" = "--print-menu" ]; then echo "$MENU"; exit 0; fi
-if [ ! -x "$MENU" ]; then
-  /usr/bin/osascript -e 'display alert "风鸟摄影" message "app 里缺 menu.sh，重跑 scripts/make_app.sh"' >/dev/null 2>&1
-  exit 1
+PY=/usr/bin/python3
+LOG="$HOME/Library/Logs/fengniao-app.log"
+mkdir -p "$(dirname "$LOG")"
+exec >>"$LOG" 2>&1
+echo "--- $(date '+%F %T') 启动 launcher ($(uname -m)) ---"
+# 别让 LaunchServices 用 Rosetta 起 x86_64（arm64 的 numpy/PIL 轮子会 dlopen 失败）
+if [ "$(uname -m)" != "arm64" ] && [ -z "${FENGNIAO_ARCH_REEXEC:-}" ]; then
+  export FENGNIAO_ARCH_REEXEC=1
+  exec /usr/bin/arch -arm64 /bin/bash "$0" "$@"
 fi
-exec /usr/bin/osascript - "$MENU" <<'OSA'
-on run argv
-    set p to item 1 of argv
-    tell application "Terminal"
-        activate
-        do script quoted form of p
-    end tell
-end run
-OSA
+# LaunchServices 起的进程读不了 ~/Library/Python（那边软链到外置卷，被 TCC 拦）→
+# 把 GUI 进程内直接 import 的三个包（numpy/PIL/gphoto2）拷进 app 自带 pydeps
+PYDEPS="$DIR/py/pydeps"
+if [ -d "$PYDEPS" ]; then export PYTHONPATH="$PYDEPS${PYTHONPATH:+:$PYTHONPATH}"; fi
+if [ -f "$HOME/projects/fengniao-photography/fengniao/gui.py" ]; then
+  export FENGNIAO_HOME="$HOME/projects/fengniao-photography"
+  exec "$PY" "$FENGNIAO_HOME/fengniao/gui.py"
+fi
+if [ -f "$DIR/py/fengniao/gui.py" ]; then
+  export FENGNIAO_HOME="$DIR/py"
+  exec "$PY" "$DIR/py/fengniao/gui.py"
+fi
+/usr/bin/osascript -e 'display alert "风鸟摄影" message "找不到 gui.py：仓库和 app 副本都缺，重跑 scripts/make_app.sh"' >/dev/null 2>&1
+exit 1
 LAUNCH
 chmod +x "$APP/Contents/MacOS/launcher"
+
+# 2.5) GUI 进程内用的依赖（numpy/PIL/gphoto2）拷进 bundle
+SITE="$(/usr/bin/python3 -c 'import site; print(site.getusersitepackages())' 2>/dev/null || true)"
+PYDEPS="$APP/Contents/Resources/py/pydeps"
+if [ -n "$SITE" ] && [ -d "$SITE" ]; then
+  mkdir -p "$PYDEPS"
+  for pat in numpy numpy-1.26.4.dist-info gphoto2 gphoto2-*.dist-info PIL; do
+    for f in "$SITE"/$pat; do
+      [ -e "$f" ] && cp -R "$f" "$PYDEPS/" 2>/dev/null || true
+    done
+  done
+fi
 
 # 3) Info.plist（LSUIElement：启动器自己不进 Dock，只留终端窗口）
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -52,7 +80,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>launcher</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
-  <key>LSUIElement</key><true/>
+  <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+  <key>LSUIElement</key><false/>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
