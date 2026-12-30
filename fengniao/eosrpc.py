@@ -153,7 +153,7 @@ class Session:
                 cf.save(path)
         finally:
             try:
-                self.set(RELEASE, "Release Full")
+                self.set(RELEASE, "Release")
             except Exception:
                 pass
         if not name:
@@ -169,7 +169,7 @@ class Session:
             time.sleep(float(seconds))
         finally:
             try:
-                self.set(RELEASE, "Release Full")  # 停止
+                self.set(RELEASE, "Release")  # 停止
             except Exception:
                 pass
         # 等相机把 MOV 写完

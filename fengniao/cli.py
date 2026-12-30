@@ -9,7 +9,7 @@ import sys
 import time
 
 from . import __version__
-from .gphoto import Camera, GPhotoError, have_ffmpeg, ffmpeg_bin
+from .gphoto import Camera, GPhotoError, have_ffmpeg, ffmpeg_bin, open_camera
 from . import presets, util, exposure, timelapse, video, stack
 
 HOME_OUT = os.path.expanduser("~/Pictures/风鸟摄影")
@@ -316,11 +316,21 @@ def cmd_doctor(cam, args):
     print("== 环境 ==")
     print(f"系统: {platform.system()} {platform.release()}   Python {platform.python_version()}")
     problems = []
+    print(f"相机后端: {type(cam).__name__}  ({cam.version()})")
+    has_py_gphoto = True
     try:
-        print(f"gphoto2: {cam.version()}  ({shutil.which(cam.binary) or cam.binary})")
-    except GPhotoError as e:
-        print(f"gphoto2: ✗ {e}")
-        problems.append("装 gphoto2（brew install gphoto2 / apt install gphoto2）")
+        import gphoto2 as _gp
+        print(f"python-gphoto2: ✓ {getattr(_gp, '__version__', '')}".strip())
+    except ImportError:
+        has_py_gphoto = False
+        print("python-gphoto2: 未装（可选：pip install --user gphoto2；装了更快，也是放大取景/录像的前提）")
+    cli = shutil.which("gphoto2")
+    if isinstance(cam, Camera):
+        print(f"gphoto2 CLI: {cli or '✗ 未安装'}")
+    else:
+        print(f"gphoto2 CLI: {cli or '未安装（已走 python-gphoto2 后端，不影响）'}")
+    if not has_py_gphoto and not cli:
+        problems.append("装 gphoto2（brew install gphoto2）或 python-gphoto2（pip install --user gphoto2）")
     print(f"ffmpeg: {'✓ ' + ffmpeg_bin() if have_ffmpeg() else '✗ 未安装（延时出片需要）'}")
     if not have_ffmpeg():
         problems.append("装 ffmpeg（brew install ffmpeg / apt install ffmpeg）")
@@ -361,7 +371,9 @@ def cmd_doctor(cam, args):
         print("✓ 系统看到了佳能设备" if cand else "✗ 系统层没看到佳能设备（换线/换口/相机没开机）")
         if not cand:
             problems.append("换一根 USB 数据线/换个口；确认相机开机")
-        ps = subprocess.run(["pgrep", "-lf", "PTPCamera|Image Capture|EOS Utility|Photos"], capture_output=True, text=True).stdout.strip()
+        ps = subprocess.run(["pgrep", "-lf", "PTPCamera|Image Capture|EOS Utility|Photos"],
+                            capture_output=True, text=True).stdout
+        ps = "\n".join(l for l in ps.splitlines() if "icdd" not in l).strip()  # icdd 是系统常驻，不算抢占
         if ps:
             print("⚠ 有进程可能抢占相机:\n" + ps)
             problems.append("退出『图像捕捉』『照片』『EOS Utility』（或 `killall PTPCamera`）")
@@ -497,7 +509,7 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    cam = Camera()
+    cam = open_camera()
     try:
         return args.func(cam, args) or 0
     except GPhotoError as e:

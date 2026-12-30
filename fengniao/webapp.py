@@ -59,12 +59,9 @@ small{color:#888}
 let zoomLevel = 0, busy = false;
 const $ = id => document.getElementById(id);
 function msg(t){ $("msg").textContent = t; }
-async function refreshLive(){
-  try{
-    const r = await fetch("/api/preview?t=" + Date.now());
-    if(r.ok){ const b = await r.blob(); $("live").src = URL.createObjectURL(b); }
-  }catch(e){ msg("预览失败 " + e); }
-}
+async function refreshLive(){ /* 取景走 /api/stream（MJPEG 流），这里只在断流时重连 */ }
+function startStream(){ $("live").src = "/api/stream?t=" + Date.now(); }
+$("live").setAttribute("onerror", "if(!busy) setTimeout(startStream, 1500)");
 async function refreshStatus(){
   try{
     const s = await (await fetch("/api/status")).json();
@@ -88,9 +85,8 @@ function zoom(l){ post("/api/zoom?level=" + l).then(refreshStatus); }
 function shoot(){ msg("拍摄中…"); post("/api/shoot"); }
 function record(){ msg("录像 " + $("secs").value + "s …"); post("/api/record?seconds=" + $("secs").value); }
 function apply(){ for(const k of ["shutterspeed","aperture","iso"]) post("/api/set?name=" + k + "&value=" + encodeURIComponent($(k).value)); }
-setInterval(refreshLive, 700);
 setInterval(refreshStatus, 1500);
-refreshLive(); refreshStatus();
+startStream(); refreshStatus();
 </script></body></html>
 """
 
@@ -114,12 +110,31 @@ class Console:
                 if zoom not in ZOOM_LEVELS:
                     raise ValueError("zoom 只能是 0/5/10")
                 self.zoom = zoom
-            self.s.preview(self.preview_path, zoom=self.zoom)
-            with open(self.preview_path, "rb") as fh:
-                data = fh.read()
+            return self._render(calc_sharp=True)
+
+    def _render(self, calc_sharp: bool = True) -> bytes:
+        """抓一帧实时取景到 _preview.jpg 并读回来（锁由调用方持有）。"""
+        self.s.preview(self.preview_path, zoom=self.zoom)
+        with open(self.preview_path, "rb") as fh:
+            data = fh.read()
+        if calc_sharp:
             self.last = {"sharpness": round(sharpness(self.preview_path), 1),
                          "ts": time.strftime("%H:%M:%S")}
-            return data
+        return data
+
+    def stream_frames(self, interval: float = 0.25):
+        """MJPEG 帧生成器：页面用 /api/stream 看流畅取景，清晰度每 4 帧算一次。
+
+        每帧都在 Console.lock 里取：拍摄/录像/改参数进同一把锁，取景线程会等它做完，
+        所以不会出现「边拍摄边取景把会话搞乱」，也不会排队堆帧。
+        """
+        i = 0
+        while True:
+            with self.lock:
+                data = self._render(calc_sharp=(i % 4 == 0))
+            yield data
+            i += 1
+            time.sleep(interval)
 
     def status(self) -> dict:
         with self.lock:
@@ -183,6 +198,20 @@ def make_handler(console: Console):
                 elif u.path == "/api/preview":
                     z = q.get("zoom", [None])[0]
                     self._send(200, console.preview_bytes(z), "image/jpeg")
+                elif u.path == "/api/stream":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    try:
+                        for jpg in console.stream_frames():
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                             + f"Content-Length: {len(jpg)}\r\n\r\n".encode()
+                                             + jpg + b"\r\n")
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
                 elif u.path == "/api/status":
                     self._json(console.status())
                 elif u.path == "/api/shoot":  # 兼容 GET

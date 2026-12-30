@@ -93,10 +93,12 @@ def _ensure_manual_mode(cam: Camera, log=print) -> bool:
 def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
                 log=print, keep_dir: Optional[str] = None, name: Optional[str] = None) -> dict:
     """返回 {'file': 最终成片路径, 'iters': 轮数, 'stats': {...}, 'converged': bool}"""
-    _ensure_manual_mode(cam, log=log)
+    manual_ok = _ensure_manual_mode(cam, log=log)
     key, items = _shutter_choices(cam)
     if not key or not items:
-        raise GPhotoError("读不到快门参数（相机在线吗？确认机身不是 Av/Tv/P 档）")
+        hint = ("把机身转盘拧到 M（手动）档再跑 auto：Av/Tv/P 下佳能只给 shutterspeed=auto 一个选项，"
+                "PTP 也替不了转盘" if not manual_ok else "读不到快门参数（相机在线吗？）")
+        raise GPhotoError(hint)
     iso_key, iso_items = _iso_choices(cam)
     tmp = tempfile.mkdtemp(prefix="fengniao_auto_")
     final = None

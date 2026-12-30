@@ -470,7 +470,7 @@ class TestEosRpcWeb(Base):
         base = f"http://127.0.0.1:{port}"
         try:
             html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
-            self.assertIn("/api/preview", html)
+            self.assertIn("/api/stream", html)
             st = json.loads(urllib.request.urlopen(base + "/api/status", timeout=5).read())
             self.assertEqual(st["cameramodel"], "Fake Canon EOS")
             jpg = urllib.request.urlopen(base + "/api/preview", timeout=5).read()
@@ -480,6 +480,134 @@ class TestEosRpcWeb(Base):
             req = urllib.request.Request(base + "/api/shoot", method="POST")
             self.assertIn("file", json.loads(urllib.request.urlopen(req, timeout=5).read()))
             self.assertEqual(fs.shots, 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def _fake_gp():
+    """导入 tests/mock_gphoto_py.py（假 python-gphoto2 模块）。"""
+    tests_dir = os.path.join(ROOT, "tests")
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import mock_gphoto_py as fake
+    return fake
+
+
+def _pgcam():
+    from fengniao.pgcam import PgCamera
+    return PgCamera(gp=_fake_gp())
+
+
+class TestPgCamera(Base):
+    """python-gphoto2 后端（PgCamera）——用假 gp 模块离线测，接口对齐 gphoto.Camera。"""
+
+    def test_detect_config_roundtrip(self):
+        cam = _pgcam()
+        cams = cam.detect()
+        self.assertEqual(cams[0]["model"], "Canon EOS 5D Mark II")
+        key = cam.find_key("aperture")
+        self.assertEqual(key, "/main/capturesettings/aperture")
+        cv = cam.get_config(key)
+        self.assertEqual(cv.current, "5.6")
+        self.assertIn("8", cv.choices.values())
+        self.assertTrue(cam.set_config(key, "8"))
+        self.assertEqual(cam.get_config(key).current, "8")
+
+    def test_summary(self):
+        info = _pgcam().summary()
+        self.assertEqual(info.get("model"), "Canon EOS 5D Mark II")
+        self.assertEqual(info.get("battery_level"), "87%")
+        self.assertEqual(info.get("serial_number"), "mock0000000000001")
+
+    def test_shutter_choices_follow_mode(self):
+        """非 Manual 档佳能只给 shutterspeed=auto 一个选项，进 Manual 才有档位（闭环测光靠它）。"""
+        cam = _pgcam()
+        key = cam.find_key("shutterspeed")
+        self.assertEqual(list(cam.get_config(key).choices.values()), ["auto"])
+        self.assertTrue(cam.set_config("/main/capturesettings/autoexposuremode", "Manual"))
+        vals = list(cam.get_config(key).choices.values())
+        self.assertIn("1/60", vals)
+
+    def test_preview_enables_eventmode(self):
+        cam = _pgcam()
+        out = os.path.join(self.tmp, "pv.jpg")
+        got = cam.preview(out)
+        self.assertEqual(got, out)
+        self.assertTrue(os.path.exists(out))
+        self.assertEqual(cam._cam.config["eventmode"], "1")  # preview 自己把 eventmode 打开了
+
+    def test_preview_toggle_int(self):
+        """TOGGLE 要 int：set_config(eventmode, 1) 应成功。"""
+        cam = _pgcam()
+        self.assertTrue(cam.set_config(cam.find_key("eventmode"), 1))
+
+    def test_capture_plain(self):
+        cam = _pgcam()
+        os.environ["MOCK_BUSY"] = "0"
+        files = cam.capture(os.path.join(self.tmp, "p.%C"))
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith(".jpg"))
+        self.assertGreater(os.path.getsize(files[0]), 100)
+
+    def test_capture_busy_falls_back_to_eos_release(self):
+        """5D2 真机：PTP capture 报 -110 → 走 eosremoterelease（半按→全按→取新文件→松开）。"""
+        cam = _pgcam()
+        os.environ["MOCK_BUSY"] = "1"
+        try:
+            files = cam.capture(os.path.join(self.tmp, "b.%C"))
+        finally:
+            os.environ["MOCK_BUSY"] = "0"
+        self.assertEqual(len(files), 1)
+        self.assertTrue(os.path.exists(files[0]))
+        self.assertGreater(os.path.getsize(files[0]), 100)
+        self.assertTrue(cam._prefer_release)
+
+    def test_open_camera_env_forces_cli(self):
+        """设了 FENGNIAO_GPHOTO2（测试 mock）或 FENGNIAO_BACKEND=cli 时必须走 gphoto2 CLI 后端。"""
+        from fengniao.gphoto import open_camera
+        self.assertIsInstance(open_camera(), Camera)  # Base.setUp 设了 FENGNIAO_GPHOTO2
+        os.environ.pop("FENGNIAO_GPHOTO2", None)
+        os.environ["FENGNIAO_BACKEND"] = "cli"
+        try:
+            self.assertIsInstance(open_camera(), Camera)
+        finally:
+            os.environ.pop("FENGNIAO_BACKEND", None)
+            os.environ["FENGNIAO_GPHOTO2"] = MOCK
+
+
+class TestStream(Base):
+    def test_stream_frames_yield_jpeg(self):
+        from fengniao.webapp import Console
+        fs = FakeSession()
+        c = Console(fs, os.path.join(self.tmp, "out"))
+        gen = c.stream_frames(interval=0)
+        try:
+            first = next(gen)
+            second = next(gen)
+        finally:
+            gen.close()
+        self.assertTrue(first.startswith(b"\xff\xd8"))
+        self.assertTrue(second.startswith(b"\xff\xd8"))
+        self.assertIsNotNone(c.last["sharpness"])  # 第一帧算过清晰度
+
+    def test_http_stream_endpoint(self):
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from fengniao.webapp import Console, make_handler
+        c = Console(FakeSession(), os.path.join(self.tmp, "out"))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/stream"
+        try:
+            resp = urllib.request.urlopen(url, timeout=5)
+            self.assertIn("multipart/x-mixed-replace",
+                          resp.headers.get("Content-Type", ""))
+            chunk = resp.read(400)
+            self.assertIn(b"--frame", chunk)
+            self.assertIn(b"\xff\xd8", chunk)
+            resp.close()
         finally:
             srv.shutdown()
             srv.server_close()

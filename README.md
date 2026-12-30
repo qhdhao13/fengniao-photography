@@ -6,9 +6,9 @@
 
 基于 [`gphoto2` / `libgphoto2`](https://github.com/gphoto/libgphoto2)（PTP over USB），macOS / Linux。
 
-> 状态：v0.2.0，**离线链路全部通过（48 个 mock 相机用例，macOS/Linux CI）**；
+> 状态：v0.2.0，**离线链路全部通过（58 个 mock 相机用例，macOS/Linux CI）**；
 > 真机 Canon 5D2 联机验证中：2026-12-30 已实测 detect/info/preview/shoot/auto/bulb/timelapse/video/gif/
-> zoom（5x/10x 机身放大）/focus（清晰度读数）/web（本地网页控制台），样片待补。
+> zoom（5x/10x 机身放大）/focus（清晰度读数）/web（MJPEG 取景控制台）/auto（切 M 档闭环），样片待补。
 
 ---
 
@@ -43,6 +43,9 @@ fengniao --version
 ```
 
 不装也行：`./bin/fengniao ...` 直接跑。
+
+后端：默认走 python-gphoto2（`python3 -m pip install --user gphoto2`，一个进程一个持久 PTP 会话，快）；
+没装时自动退回 gphoto2 命令行。想强制走命令行：`FENGNIAO_BACKEND=cli fengniao ...`。
 
 ### 接机三步（连不上 99% 是这三件事）
 
@@ -161,7 +164,7 @@ fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 �
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 42 个离线用例（mock 相机：状态机 + 合成曝光反馈）
+python -m unittest discover -s tests -v     # 58 个离线用例（CLI 假相机 + 假 python-gphoto2 模块）
 ```
 
 `tests/mock_gphoto2.py` 模拟一台 Canon 5D2 的 PTP 行为（config/choices、按当前参数合成 JPEG 亮度），
@@ -171,7 +174,7 @@ CI 在 ubuntu/macos × py3.10/3.12 上跑。
 ## Roadmap
 
 - [ ] 5D2 真机全流程验证（preset / auto / timelapse / bulb / video）+ 样片
-- [ ] Web 取景器（实时预览 + 参数面板）
+- [x] Web 取景器（`fengniao web`：MJPEG 取景 + 5x/10x 放大 + 参数面板 + 拍/录）
 - [ ] 星空延时自动堆栈成片（堆栈 → 去闪烁 → mp4 一条龙）
 - [ ] 机型适配表与社区预设库（各机型实测后收录）
 - [ ] 小时级延时的掉线恢复压测记录

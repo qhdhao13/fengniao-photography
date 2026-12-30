@@ -259,6 +259,30 @@ class Camera:
         return info
 
 
+def open_camera(binary: Optional[str] = None):
+    """挑后端：默认 python-gphoto2（一个进程一个持久会话，配置读写/拍摄快很多）；
+    没装 python-gphoto2、或它看不到相机时退回 gphoto2 CLI。
+
+    想强制走 CLI（调试/测试 mock）：设 FENGNIAO_BACKEND=cli，或设 FENGNIAO_GPHOTO2。
+    """
+    if binary or os.environ.get(ENV_BIN) or os.environ.get("FENGNIAO_BACKEND", "").lower() == "cli":
+        return Camera(binary=binary)
+    try:
+        from .pgcam import PgCamera
+        pg = PgCamera()
+    except GPhotoError:
+        return Camera()
+    except Exception:
+        return Camera()
+    try:
+        if pg.online():
+            return pg
+        pg.close()
+    except Exception:
+        pass
+    return Camera()
+
+
 def ffmpeg_bin():
     return os.environ.get("FENGNIAO_FFMPEG") or shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 未发布 — P0 优化：统一 python-gphoto2 后端 / 网页取景改 MJPEG 流（2026-12-30）
+
+- 新增 `fengniao/pgcam.py`（PgCamera）：与 gphoto.Camera 同接口的 python-gphoto2 后端，
+  一个进程一个持久 PTP 会话。`open_camera()` 自动选后端：默认 python-gphoto2，
+  没装/看不到相机时退回 gphoto2 CLI（`FENGNIAO_BACKEND=cli` 或 `FENGNIAO_GPHOTO2` 强制 CLI）
+  - 5D2 真机：`shoot 1` 6.6s → 4.3s（带取景时 2.0s），`info` 0.9s；auto 闭环真机跑通（1/320 → 两档来回取优）
+  - 真机坑：`get_single_config` 只认 widget 名不认 `/main/...` 路径；`capture_preview()` 不能传 ctx；
+    `Camera.list_config()` 不带路径，得自己遍历配置树
+  - 真机坑：eosremoterelease 必须用 **`Release`**（全松）收尾；只设 `Release Full` 会留着半按，
+    之后 `set_single_config` 一直 `-110 I/O in progress`
+- 网页控制台：取景从 1.4fps 轮询改成 `/api/stream` MJPEG 连续流（帧率仍受 5D2 PTP 取景限制 ≈1.5fps）；
+  拍摄/录像与取景共用一把锁，拍照时流自动暂停、拍完续上（实测拍照 2.0s，流停 2.3s 后恢复）
+- `fengniao doctor`：打印相机后端与 python-gphoto2 状态；不再把系统常驻的 `icdd` 误报为抢占进程
+- `auto` 读不到快门档时提示「把转盘拧到 M」而不是笼统报错
+- 测试 48 → 58：新增 `tests/mock_gphoto_py.py`（假 python-gphoto2 模块）与 PgCamera 用例 8 个、
+  MJPEG 流用例 2 个
+
 ## 未发布 — 实时取景放大 / 对焦辅助 / 录像 / 网页控制台（2026-12-30）
 
 - 新增 python-gphoto2 直连会话 `fengniao/eosrpc.py`：gphoto2 CLI 每条命令一个进程一个新会话，
