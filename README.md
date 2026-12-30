@@ -155,7 +155,7 @@ fengniao stack deflicker ~/Pictures/风鸟摄影/cloud   # 亮度归一（压闪
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 37 个离线用例（mock 相机：状态机 + 合成曝光反馈）
+python -m unittest discover -s tests -v     # 42 个离线用例（mock 相机：状态机 + 合成曝光反馈）
 ```
 
 `tests/mock_gphoto2.py` 模拟一台 Canon 5D2 的 PTP 行为（config/choices、按当前参数合成 JPEG 亮度），
