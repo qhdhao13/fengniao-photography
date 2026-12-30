@@ -129,6 +129,14 @@ fengniao web --no-movie                # 同上但不显示/不允许录像
 - `--adapt N`：每 N 帧重跑一次闭环测光，适合日落/天亮这类亮度持续变化的场景。
 - 实际间隔被拉长（单张耗时 > 间隔）会警告，不会谎报。
 
+## 桌面 App（macOS）
+
+```bash
+scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影.app（全功能菜单，不含录像）
+```
+
+双击 app 会开一个终端窗口跑 17 项功能菜单（网页控制台 / 预览 / 放大对焦 / 拍摄 / 画质测光 / 延时 / BULB / 参数 / 预设 / 出片 / 堆栈 / 构图评分 / 冒烟）。app 里的 `menu.sh` 是 `scripts/fengniao_menu.sh` 的副本，改了菜单重跑 `make_app.sh`；`风鸟摄影.app/Contents/MacOS/launcher --print-menu` 可查菜单路径。
+
 ## 让 AI 智能体接管
 
 `docs/hermes-skill.md` 是给 [Hermes Agent](https://hermes-agent.nousresearch.com/docs) 的 skill，
