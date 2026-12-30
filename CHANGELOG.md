@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布 — GUI 取景"不实时"修复（前台激活 + 禁 App Nap + 提速）（2026-12-30）
+
+- 启动时用 PyObjC NSApplication 激活成前台 app（launcher 起的 python 默认不在前台，窗口会压在别的窗口后面）
+- 持有 NSProcessInfo 的 user-initiated activity token，禁掉 App Nap（后台时 macOS 限流 after 回调 → 取景像卡住）
+- _do_live 去掉了每帧多打 3 条回读（状态条改 2 秒一次）、sleep 0.12→0.05；实测稳态 3.75fps（20s 75 帧）
+- 日志同时落 /tmp/fengniao-gui.log 便于排障
+- 硬件上限不变：5D2 USB PTP 实时取景 2-5fps，30fps 要 HDMI 采集卡
+
 ## 未发布 — 桌面 app 改成真图形界面（Tkinter）（2026-12-30）
 
 - 新增 `fengniao/gui.py`：Tkinter 窗口 app（实时取景 + 放大 + 清晰度、拍摄/连拍、画质优先/普通测光、

@@ -106,6 +106,7 @@ class App:
         self.tmpdir = tempfile.mkdtemp(prefix="fengniao_gui_")
         self._photo = None
         self._frame_n = 0
+        self._last_status_ts = 0.0
         self._closing = False
         self._build_ui()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -219,8 +220,15 @@ class App:
 
     # ---------------- 日志 / 调度 ----------------
     def say(self, text: str):
-        self.log.insert("end", text.rstrip() + "\n")
+        line = text.rstrip()
+        self.log.insert("end", line + "\n")
         self.log.see("end")
+        # 同时落一份到 /tmp（LaunchServices 起的 app 看不到 stdout，排障用）
+        try:
+            with open("/tmp/fengniao-gui.log", "a", encoding="utf-8") as fh:
+                fh.write(time.strftime("%H:%M:%S ") + line + "\n")
+        except Exception:
+            pass
 
     def ui(self, fn, *a):
         """worker 线程 → 主线程：塞队列，由 _pump 在 Tk 主循环里执行（不能直接 root.after）。"""
@@ -289,6 +297,7 @@ class App:
             return
         try:
             st = c.status()  # Console.status() 自己拿锁（threading.Lock 不可重入，外面不能再套）
+            self._last_status_ts = time.time()
             self.ui(self._show_status, st)
         except Exception as e:
             self.ui(self.say, f"⚠ 读状态失败：{str(e)[:160]}")
@@ -326,10 +335,12 @@ class App:
             time.sleep(2.0)
             return
         self._frame_n += 1
-        if self._frame_n % 4 == 0:
+        now = time.time()
+        if now - self._last_status_ts > 2.0:  # 状态条 2 秒刷一次，别占取景时间
+            self._last_status_ts = now
             self._refresh_status()
         self.ui(self._show_frame, data, sharp, self.zoom)
-        time.sleep(0.12)  # 给 PTP 一点喘息（网页流也是 0.25s 间隔），否则紧接着拍摄容易 -110
+        time.sleep(0.05)
 
     def _show_frame(self, data: bytes, sharp, zoom):
         if Image is None:
@@ -630,13 +641,38 @@ class App:
             pass
 
 
+def _become_foreground_app(root):
+    """让 python 进程像个真 app 一样到前台，并关掉 App Nap（后台计时器限流会让取景看着像卡住）。"""
+    try:
+        from AppKit import NSApplication
+        ns = NSApplication.sharedApplication()
+        ns.setActivationPolicy_(0)  # NSApplicationActivationPolicyRegular
+        ns.activateIgnoringOtherApps_(True)
+    except Exception:
+        pass
+    try:
+        root.lift()
+        root.focus_force()
+        root.attributes("-topmost", True)
+        root.after(400, lambda: root.attributes("-topmost", False))
+    except Exception:
+        pass
+
+
 def main():
     root = tk.Tk()
     try:
         root.tk.call("tk", "scaling", 1.4)
     except Exception:
         pass
+    _become_foreground_app(root)
     app = App(root)
+    try:  # 持有这个 token，macOS 就不会对窗口做 App Nap 限流
+        from Foundation import NSProcessInfo
+        app._nap_token = NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
+            0x00FFFFFF | 0x00100000, "fengniao camera live view")
+    except Exception:
+        pass
     try:
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
     except Exception:
