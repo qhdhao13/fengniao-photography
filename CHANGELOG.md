@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布 — P1：启动器自动换解释器 / 真机冒烟脚本 / 打包 extras（2026-12-30）
+
+- `bin/fengniao`：当前 python3 里 import 不到 python-gphoto2 时，自动找装了的解释器（`/usr/bin/python3`、
+  Homebrew 等）重新 exec 一次；`analyze/video/gif/stack/doctor/--help/--version` 不换（不碰相机）。
+  实测：Homebrew Python 3.15（无 gphoto2）跑 `fengniao info` 能切到 /usr/bin/python3 出结果
+- `tests/live_smoke.py`：真机冒烟，detect/info/preview/shoot/analyze/zoom(+清晰度)/可选 bulb 一步一耗时；
+  转盘在 Green/Bulb 时自动跳过拍摄（防长曝/全自动档误拍），`--force` 才硬拍。5D2 实测 7/7 通过（7.6s）
+- `pyproject.toml`：`pip install -e ".[eos]"` 装 python-gphoto2（extras）；README 安装说明同步
+- 新增 `tempfile` 产物目录逻辑（`--out` 可指定保留截图）
+
 ## 未发布 — P0 优化：统一 python-gphoto2 后端 / 网页取景改 MJPEG 流（2026-12-30）
 
 - 新增 `fengniao/pgcam.py`（PgCamera）：与 gphoto.Camera 同接口的 python-gphoto2 后端，

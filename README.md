@@ -36,7 +36,7 @@ git clone https://github.com/qhdhao13/fengniao-photography.git
 cd fengniao-photography
 
 # 依赖：gphoto2 + ffmpeg + Pillow（numpy 可选，堆栈快很多）
-brew install gphoto2 ffmpeg && pip install -e .        # macOS
+brew install gphoto2 ffmpeg && pip install -e ".[eos]"  # macOS（eos = python-gphoto2）
 # sudo apt install gphoto2 ffmpeg && pip install -e .  # Debian/Ubuntu
 
 fengniao --version
@@ -165,6 +165,8 @@ fengniao web --port 8000               # 浏览器打开 http://127.0.0.1:8000 �
 
 ```bash
 python -m unittest discover -s tests -v     # 58 个离线用例（CLI 假相机 + 假 python-gphoto2 模块）
+python tests/live_smoke.py                  # 真机冒烟：detect/info/preview/shoot/analyze/zoom，带耗时
+python tests/live_smoke.py --bulb 2         # 再测 2 秒 BULB
 ```
 
 `tests/mock_gphoto2.py` 模拟一台 Canon 5D2 的 PTP 行为（config/choices、按当前参数合成 JPEG 亮度），
@@ -173,7 +175,7 @@ CI 在 ubuntu/macos × py3.10/3.12 上跑。
 
 ## Roadmap
 
-- [ ] 5D2 真机全流程验证（preset / auto / timelapse / bulb / video）+ 样片
+- [ ] 5D2 真机全流程验证（preset / movie）+ 样片
 - [x] Web 取景器（`fengniao web`：MJPEG 取景 + 5x/10x 放大 + 参数面板 + 拍/录）
 - [ ] 星空延时自动堆栈成片（堆栈 → 去闪烁 → mp4 一条龙）
 - [ ] 机型适配表与社区预设库（各机型实测后收录）

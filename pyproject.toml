@@ -13,6 +13,7 @@ dependencies = ["Pillow>=9"]
 
 [project.optional-dependencies]
 fast = ["numpy>=1.24"]
+eos = ["gphoto2>=2.5"]  # python-gphoto2：一个进程一个会话（快），放大取景/录像/网页控制台的前提
 
 [project.scripts]
 fengniao = "fengniao.cli:main"
