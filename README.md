@@ -70,7 +70,10 @@ fengniao list aperture                 # 找参数
 fengniao get shutterspeed --choices    # 读参数 + 全部选项
 fengniao set aperture 5.6 --kind aperture
 fengniao auto --target 0.45 --iters 5  # 闭环自动测光，成片存 ~/Pictures/风鸟摄影/auto/
+fengniao auto --quality --max-iso 800  # 画质优先：光圈拨最锐档、ISO 先压最低，太亮先降 ISO，太暗先升 ISO
 fengniao analyze photo.jpg             # 看单张亮度/溢出并给曝光建议
+fengniao compose                       # 构图评分（实时取景帧）：主体位置/占比、地平线倾斜、曝光 + 建议
+fengniao compose photo.jpg             # 同上，评一张已有照片
 
 # 延时
 fengniao preset snow

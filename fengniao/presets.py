@@ -18,7 +18,7 @@ ALIASES = {
     "wb": ["whitebalance"],
     "colortemp": ["colortemperature"],
     "drive": ["drivemode", "capturemode"],
-    "quality": ["imagequality"],
+    "quality": ["imageformat", "imagequality"],
 }
 
 SCENES = {

@@ -5,6 +5,7 @@ import argparse
 import os
 import platform
 import shutil
+import signal
 import sys
 import time
 
@@ -41,7 +42,7 @@ def cmd_info(cam, args):
     for k, v in info.items():
         print(f"{k}: {v}")
     for name in ("shutterspeed", "aperture", "iso", "autoexposuremode", "exposurecompensation",
-                 "whitebalance", "imagequality", "storagespace", "batterylevel"):
+                 "whitebalance", "imageformat", "imagequality", "storagespace", "batterylevel"):
         key = cam.find_key(name)
         if not key:
             continue
@@ -151,7 +152,14 @@ def cmd_preview(cam, args):
 
 def cmd_auto(cam, args):
     _need_cam(cam)
-    r = exposure.auto_expose(cam, target=args.target, iters=args.iters, keep_dir=args.out)
+    q = getattr(args, "quality", False)
+    r = exposure.auto_expose(cam, target=args.target, iters=args.iters, keep_dir=args.out,
+                             quality=q, max_iso=getattr(args, "max_iso", 800.0),
+                             min_shutter=getattr(args, "min_shutter", 1 / 30),
+                             max_shutter=getattr(args, "max_shutter", 1.0))
+    if q and r["file"]:
+        print(f"画质模式: ISO≤{getattr(args, 'max_iso', 800.0):g}，快门≥1/{1 / max(getattr(args, 'min_shutter', 1 / 30), 1e-6):.0f}s，"
+              "光圈优先镜头最锐档")
     return 0 if r["file"] else 1
 
 
@@ -313,6 +321,36 @@ def cmd_analyze(cam, args):
     return 0
 
 
+def cmd_compose(cam, args):
+    """构图评分：主体位置/占比、地平线倾斜、曝光，只给建议不转相机。"""
+    import json as _json
+    import tempfile
+    try:
+        from . import compose
+    except ImportError as e:
+        print(f"✗ 构图评分需要 numpy（pip install numpy）：{e}")
+        return 1
+    path = args.file
+    if not path:
+        _need_cam(cam)
+        tmp = tempfile.mkdtemp(prefix="fengniao_compose_")
+        path = os.path.join(tmp, "lv.jpg")
+        try:
+            got = cam.preview(path)
+        except GPhotoError as e:
+            print(f"✗ {e}")
+            return 1
+        path = got or path
+    if not os.path.exists(path):
+        print(f"✗ 找不到文件：{path}")
+        return 1
+    r = compose.score(path)
+    print(_json.dumps(r, ensure_ascii=False, indent=2) if args.json else compose.format_report(r))
+    if not args.file:
+        print(f"（用的是实时取景帧 {path}）")
+    return 0
+
+
 def cmd_doctor(cam, args):
     print("== 环境 ==")
     print(f"系统: {platform.system()} {platform.release()}   Python {platform.python_version()}")
@@ -432,6 +470,11 @@ def build_parser():
     pa.add_argument("--target", type=float, default=0.45)
     pa.add_argument("--iters", type=int, default=5)
     pa.add_argument("--out")
+    pa.add_argument("--quality", action="store_true",
+                    help="画质优先：光圈拨到最锐档、ISO 先压最低（太亮先降 ISO），太暗先升 ISO（不超 --max-iso）")
+    pa.add_argument("--max-iso", type=float, default=800)
+    pa.add_argument("--min-shutter", type=float, default=1 / 30, help="手持快门底线（秒），比它还慢就改升 ISO")
+    pa.add_argument("--max-shutter", type=float, default=1.0, help="画质模式的快门上限（秒），再长就停不拍")
     pa.set_defaults(func=cmd_auto)
 
     pt = sub.add_parser("timelapse", help="延时摄影")
@@ -504,11 +547,20 @@ def build_parser():
     pan.add_argument("file")
     pan.set_defaults(func=cmd_analyze)
 
+    pco = sub.add_parser("compose", help="构图评分（主体位置/占比、地平线、曝光）——只给建议")
+    pco.add_argument("file", nargs="?", help="不给就看实时取景当前这一帧")
+    pco.add_argument("--json", action="store_true")
+    pco.set_defaults(func=cmd_compose)
+
     sub.add_parser("doctor", help="环境+相机诊断").set_defaults(func=cmd_doctor)
     return p
 
 
 def main(argv=None):
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    except Exception:
+        pass
     parser = build_parser()
     args = parser.parse_args(argv)
     cam = open_camera()
@@ -520,3 +572,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\n已中断")
         return 130
+    finally:
+        close = getattr(cam, "close", None)  # 退出前把 PTP 会话干净关掉（被 SIGTERM/超时打断也不留半截）
+        if close:
+            try:
+                close()
+            except Exception:
+                pass

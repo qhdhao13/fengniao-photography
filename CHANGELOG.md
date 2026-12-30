@@ -1,5 +1,17 @@
 # Changelog
 
+## 未发布 — 画质优先测光（auto --quality）+ 构图评分（compose）（2026-12-30）
+
+- `fengniao auto --quality [--max-iso 800] [--min-shutter 1/30] [--max-shutter 1.0]`：
+  光圈拨到镜头最锐档（默认 f/8），ISO 先压到最低再按需升（不超上限）；太亮先降 ISO 不加快门；
+  太暗快门慢过手持底线就升 ISO；再不够就停在 max_shutter，不选 30s 长曝（会一轮 1 分钟还把 PTP 拖挂）
+- `fengniao compose [file]`：构图评分 0-100 + 建议（纯 numpy）：主体（显著区）位置/占比、三分线对齐、
+  地平线倾斜（梯度方向直方图）、曝光；不给文件就看实时取景当前帧
+- `fengniao` 主入口加 SIGTERM 处理 + finally 关会话（被超时/杀掉也把 PTP 干净释放）
+- CLI 参数/预设/网页加 `imageformat` 别名（5D2 的画质字段叫 imageformat，之前写 imagequality 读不到）
+- 桌面菜单加「17 构图评分」，第 6 项加画质优先开关
+- 测试 59 → 65（画质模式 3 个、构图 3 个）
+
 ## 未发布 — 网页控制台 --no-movie 开关 + 桌面全功能菜单（2026-12-30）
 
 - `fengniao web --no-movie`：页面去掉「录像」按钮，`/api/record` 也拒绝（返回错误信息）；桌面快捷方式默认带这个开关

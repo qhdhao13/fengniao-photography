@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from .eosrpc import ZOOM_LEVELS, Session, sharpness
 
 PARAMS = ("shutterspeed", "aperture", "iso", "exposurecompensation", "whitebalance",
-          "autoexposuremode", "imagequality")
+          "autoexposuremode", "imageformat", "imagequality")
 
 PAGE = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">

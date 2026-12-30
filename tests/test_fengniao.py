@@ -182,6 +182,104 @@ class TestAutoExposure(Base):
         self.assertEqual(self.cam.get_config("/main/capturesettings/autoexposuremode").current, "Manual")
 
 
+class TestQualityExposure(Base):
+    def test_quality_prefers_low_iso_and_sharp_aperture(self):
+        """画质优先：光圈拨到 f/8、ISO 压到最低再按需升（不超 max_iso）。"""
+        os.environ["MOCK_ONLINE"] = "1"
+        self.cam.set_config("/main/capturesettings/iso", "1600")
+        self.cam.set_config("/main/capturesettings/shutterspeed", "1/500")
+        self.cam.set_config("/main/capturesettings/aperture", "4")
+        logs = []
+        r = exposure.auto_expose(self.cam, target=0.45, iters=8, log=lambda *a: logs.append(" ".join(map(str, a))),
+                                 keep_dir=os.path.join(self.tmp, "q"), quality=True, max_iso=800,
+                                 min_shutter=1 / 30)
+        self.assertTrue(r["file"], r)
+        self.assertTrue(any("[画质]" in x for x in logs), logs)
+        self.assertEqual(self.cam.get_config("/main/capturesettings/aperture").current, "8")
+        iso_now = float(self.cam.get_config("/main/capturesettings/iso").current)
+        self.assertLessEqual(iso_now, 800)
+
+    def test_quality_stops_rather_than_long_exposure(self):
+        """太暗时不选 30s 长曝（会一轮 1 分钟还把 PTP 拖挂）：超过 max_shutter 就停。"""
+        self.cam.set_config("/main/capturesettings/iso", "100")
+        self.cam.set_config("/main/capturesettings/shutterspeed", "1/8000")
+        logs = []
+        r = exposure.auto_expose(self.cam, target=0.45, iters=4,
+                                 log=lambda *a: logs.append(" ".join(map(str, a))),
+                                 keep_dir=os.path.join(self.tmp, "q3"), quality=True,
+                                 max_iso=100, max_shutter=0.01)
+        self.assertFalse(r["converged"], r)
+        self.assertTrue(any("超过画质模式快门上限" in x for x in logs), logs)
+        cur = util.parse_seconds(self.cam.get_config("/main/capturesettings/shutterspeed").current)
+        self.assertLessEqual(cur, 0.01)
+
+    def test_cli_auto_quality(self):
+        rc, out = self.cli("auto", "--quality", "--max-iso", "400", "--iters", "4",
+                           "--out", os.path.join(self.tmp, "q2"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("画质", out)
+
+
+class TestCompose(Base):
+    @staticmethod
+    def _img(path, draw):
+        from PIL import Image
+        import numpy as np
+        a = np.full((240, 320), 25, dtype=np.uint8)
+        draw(a)
+        Image.fromarray(a).save(path)
+
+    def _blob_img(self, path, cx, cy, r=26):
+        def draw(a):
+            import numpy as np
+            ys, xs = np.mgrid[0:240, 0:320]
+            a[(xs - cx) ** 2 + (ys - cy) ** 2 <= r * r] = 230
+        self._img(path, draw)
+
+    def test_subject_on_thirds_scores_higher_than_center(self):
+        from fengniao import compose
+        p1 = os.path.join(self.tmp, "thirds.jpg")
+        p2 = os.path.join(self.tmp, "center.jpg")
+        self._blob_img(p1, int(320 * 2 / 3), int(240 / 3))
+        self._blob_img(p2, 160, 120)
+        r1, r2 = compose.score(p1), compose.score(p2)
+        self.assertLess(r1["thirds_distance"], 0.1, r1)
+        self.assertGreater(r2["thirds_distance"], 0.15, r2)
+        self.assertGreater(r1["score"], r2["score"])
+        self.assertTrue(any("三分线" in x for x in r2["suggestions"]), r2["suggestions"])
+
+    def test_horizon_tilt_detected(self):
+        from fengniao import compose
+        flat = os.path.join(self.tmp, "flat.jpg")
+        tilted = os.path.join(self.tmp, "tilted.jpg")
+
+        def mk(path, slope):
+            def draw(a):
+                import numpy as np
+                ys = np.arange(240)[:, None]
+                xs = np.arange(320)[None, :]
+                y0 = 120 + slope * (xs - 160)  # 平滑斜线，别用逐列台阶（台阶的梯度是竖直的）
+                a[:, :] = np.clip(25 + 175 / (1 + np.exp(-(ys - y0) / 1.5)), 0, 255).astype(np.uint8)
+            self._img(path, draw)
+        mk(flat, 0.0)
+        mk(tilted, 0.1)
+        r0, r1 = compose.score(flat), compose.score(tilted)
+        self.assertLessEqual(abs(r0["tilt_deg"]), 1.5, r0)
+        self.assertGreater(abs(r1["tilt_deg"]), 2.0, r1)
+        self.assertLess(r1["score"], r0["score"])
+
+    def test_format_and_cli(self):
+        from fengniao import compose
+        p = os.path.join(self.tmp, "blob.jpg")
+        self._blob_img(p, 210, 80)
+        txt = compose.format_report(compose.score(p))
+        self.assertIn("构图评分", txt)
+        self.assertIn("建议", txt)
+        rc, out = self.cli("compose", p)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("构图评分", out)
+
+
 class TestTimelapse(Base):
     def test_frames_and_resume(self):
         d = os.path.join(self.tmp, "tl")

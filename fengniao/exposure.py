@@ -73,6 +73,24 @@ def _iso_choices(cam: Camera):
     return key, items
 
 
+def _aperture_choices(cam: Camera):
+    """[(光圈数值, 标签)]，从小到大。"""
+    key = cam.find_key("aperture")
+    if not key:
+        return None, []
+    try:
+        cv = cam.get_config(key)
+    except GPhotoError:
+        return None, []
+    items = []
+    for label in cv.choices.values():
+        v = util.parse_number(label)
+        if v:
+            items.append((v, label))
+    items.sort()
+    return key, items
+
+
 def _ensure_manual_mode(cam: Camera, log=print) -> bool:
     """闭环测光要改快门，必须在 M 档；Av/Tv/P 下 5D2 的 shutterspeed 只报 auto 一个选项。"""
     key = cam.find_key("autoexposuremode")
@@ -91,8 +109,15 @@ def _ensure_manual_mode(cam: Camera, log=print) -> bool:
 
 
 def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
-                log=print, keep_dir: Optional[str] = None, name: Optional[str] = None) -> dict:
-    """返回 {'file': 最终成片路径, 'iters': 轮数, 'stats': {...}, 'converged': bool}"""
+                log=print, keep_dir: Optional[str] = None, name: Optional[str] = None,
+                quality: bool = False, max_iso: float = 800.0,
+                min_shutter: float = 1 / 30, max_shutter: float = 1.0) -> dict:
+    """返回 {'file': 最终成片路径, 'iters': 轮数, 'stats': {...}, 'converged': bool}
+
+    quality=True 走「画质优先」：光圈先拨到最锐档（默认 f/8），ISO 先压到最低；
+    太亮先降 ISO 不先加快门，太暗时快门要慢过 min_shutter（手持底线）就升 ISO（不超 max_iso）；
+    还不够亮就到 max_shutter 为止，不选 30s 这种长曝（否则一轮拍摄+长曝降噪要 1 分钟，还容易把 PTP 拖挂）。
+    """
     manual_ok = _ensure_manual_mode(cam, log=log)
     key, items = _shutter_choices(cam)
     if not key or not items:
@@ -100,6 +125,17 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
                 "PTP 也替不了转盘" if not manual_ok else "读不到快门参数（相机在线吗？）")
         raise GPhotoError(hint)
     iso_key, iso_items = _iso_choices(cam)
+    iso_floor = None
+    if quality:
+        ap_key, ap_items = _aperture_choices(cam)
+        if ap_key and ap_items:
+            av, a_label = min(ap_items, key=lambda it: abs(math.log2(it[0] / 8.0)))
+            if cam.set_config(ap_key, a_label):
+                log(f"[画质] 光圈 -> {a_label}（镜头最锐区间）")
+        if iso_key and iso_items:
+            iso_floor = min(iso_items)[0]
+            if cam.set_config(iso_key, min(iso_items)[1]):
+                log(f"[画质] ISO -> {min(iso_items)[1]}（先压最低，不够再升，上限 {max_iso:g}）")
     tmp = tempfile.mkdtemp(prefix="fengniao_auto_")
     final = None
     stats = {}
@@ -149,14 +185,39 @@ def auto_expose(cam: Camera, target: float = TARGET_DEFAULT, iters: int = 5,
                     if (math.log2(it[0] / cur_sec) < -0.05 if faster else math.log2(it[0] / cur_sec) > 0.05)]
             if cand:
                 sec, label = min(cand, key=lambda it: abs(math.log2(it[0] / cur_sec)))
+        if quality and iso_key and iso_items:
+            cur_iso_step = util.parse_number(cam.get_config(iso_key).current)
+            if cur_iso_step:
+                floor = iso_floor if iso_floor is not None else min(iso_items)[0]
+                # 太亮：先降 ISO（保画质），不急着加快门
+                if raw_resid < 0 and cur_iso_step > floor + 1e-6:
+                    iso_wanted = max(cur_iso_step * (2 ** raw_resid), floor)
+                    iv, il = min(iso_items, key=lambda it: abs(math.log2(it[0] / iso_wanted)))
+                    if iv < cur_iso_step * 0.95 and cam.set_config(iso_key, il):
+                        log(f"  [画质] 偏亮 -> ISO {il}")
+                        continue
+                # 太暗：选出来的快门要慢过手持底线了 → 改升 ISO（不超上限）
+                if raw_resid > 0 and sec < min_shutter and cur_iso_step < max_iso - 1e-6:
+                    iso_wanted = min(cur_iso_step * (2 ** raw_resid), max_iso)
+                    iv, il = min(iso_items, key=lambda it: abs(math.log2(it[0] / iso_wanted)))
+                    if iv > cur_iso_step * 1.05 and cam.set_config(iso_key, il):
+                        log(f"  [画质] 快门到手持底线 -> ISO {il}")
+                        continue
+        if quality and sec > max_shutter:
+            log(f"  需要 {label}（{sec:g}s）曝光，超过画质模式快门上限 {max_shutter:g}s 且 ISO 已到上限，"
+                "停：环境太暗，开大光圈/提 --max-iso/加三脚架，或关掉 --quality")
+            break
         if abs(math.log2(sec / cur_sec)) < 0.05:
             # 快门到顶或到底，改 ISO
             if iso_key and iso_items and iso_items[0][0] <= 100:
                 cur_iso = util.parse_number(cam.get_config(iso_key).current)
                 if cur_iso:
                     iso_wanted = cur_iso * (2 ** resid)
+                    if quality:
+                        iso_wanted = min(iso_wanted, max_iso)  # 画质模式不超 ISO 上限
                     iso_val, iso_label = min(iso_items, key=lambda it: abs(math.log2(it[0] / max(iso_wanted, 1))))
-                    if abs(math.log2(iso_val / cur_iso)) >= 0.05 and cam.set_config(iso_key, iso_label):
+                    if iso_val > cur_iso * 1.05 and abs(math.log2(iso_val / cur_iso)) >= 0.05 \
+                            and cam.set_config(iso_key, iso_label):
                         log(f"  快门到限 -> ISO {iso_label}")
                         continue
             log("  快门已到极限，ISO 也调不动，停")
