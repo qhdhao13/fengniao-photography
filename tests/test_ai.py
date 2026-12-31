@@ -268,5 +268,131 @@ class TestOllamaModels(unittest.TestCase):
         self.assertIsInstance(models, list)
 
 
+AP_C = ["4", "4.5", "5", "5.6", "6.3", "7.1", "8", "9", "10", "11", "13", "14", "16", "18", "20", "22"]
+ISO_C = ["Auto", "100", "125", "160", "200", "250", "320", "400", "500", "640", "800", "1000",
+         "1250", "1600", "2000", "2500", "3200"]
+SH_C = ["auto", "0.3", "0.4", "1/125", "1/250", "1/500", "2"]
+EC_C = ["-2", "-1.6", "-1.3", "-1", "-0.6", "-0.3", "0", "0.3", "0.7", "1", "1.3", "1.6", "2"]
+QF_C = ["L", "cL", "M", "cM", "S", "cS", "RAW + L", "RAW + cL"]
+MD_C = ["P", "TV", "AV", "Manual", "Bulb", "A_DEP", "DEP", "Custom"]
+
+
+class TestParseSetCommand(unittest.TestCase):
+    def test_common_commands(self):
+        cases = [
+            ("把光圈帮我设置为2.8", {"param": "aperture", "value": "2.8"}),
+            ("光圈设成5.6", {"param": "aperture", "value": "5.6"}),
+            ("ISO 调到 400", {"param": "iso", "value": "400"}),
+            ("把ISO设为自动", {"param": "iso", "value": "Auto"}),
+            ("快门设成 1/125", {"param": "shutterspeed", "value": "1/125"}),
+            ("快门调到125", {"param": "shutterspeed", "value": "125"}),
+            ("曝光补偿改成-0.7", {"param": "exposurecompensation", "value": "-0.7"}),
+            ("把画质改成 RAW+L", {"param": "imageformat", "value": "RAW+L"}),
+            ("把拍摄模式切到 M", {"param": "autoexposuremode", "value": "m"}),
+            ("切到光圈优先", {"param": "autoexposuremode", "value": "光圈优先"}),
+        ]
+        for text, want in cases:
+            self.assertEqual(ai.parse_set_command(text), want, text)
+
+    def test_not_set_commands(self):
+        for text in ("这张有点暗", "重拍一张", "把对焦模式改成单次", "满意了", "有点糊"):
+            self.assertIsNone(ai.parse_set_command(text), text)
+
+    def test_interpret_routes_rule_set(self):
+        r = ai.interpret("把光圈帮我设置为2.8", {}, cfg={"provider": "none"})
+        self.assertEqual((r["intent"], r["param"], r["value"]), ("set", "aperture", "2.8"))
+
+
+class TestNormalizeChoice(unittest.TestCase):
+    def test_aperture_above_lens_max_is_refused(self):
+        v, note = ai.normalize_choice("aperture", "2.8", AP_C)
+        self.assertIsNone(v)               # 这支 f/4 镜头设不了 2.8 → 不许假装
+        self.assertIn("f/4", note)
+        self.assertEqual(ai.normalize_choice("aperture", "5.6", AP_C), ("5.6", ""))
+        self.assertEqual(ai.normalize_choice("aperture", "4.0", AP_C), ("4", ""))
+        self.assertIsNone(ai.normalize_choice("aperture", "32", AP_C)[0])
+
+    def test_iso(self):
+        self.assertEqual(ai.normalize_choice("iso", "400", ISO_C), ("400", ""))
+        self.assertEqual(ai.normalize_choice("iso", "自动", ISO_C), ("Auto", ""))
+        self.assertIsNone(ai.normalize_choice("iso", "99999", ISO_C)[0])
+
+    def test_shutter(self):
+        self.assertEqual(ai.normalize_choice("shutterspeed", "1/125", SH_C), ("1/125", ""))
+        self.assertEqual(ai.normalize_choice("shutterspeed", "125", SH_C), ("1/125", ""))   # 裸数字当分母
+        self.assertEqual(ai.normalize_choice("shutterspeed", "2", SH_C), ("2", ""))         # 2 秒
+        v, note = ai.normalize_choice("shutterspeed", "1/1000", SH_C)
+        self.assertIsNone(v)
+        self.assertIn("1/500", note)
+        self.assertIsNone(ai.normalize_choice("shutterspeed", "1/125", ["auto"])[0])      # Av 档没得选
+
+    def test_ev(self):
+        self.assertEqual(ai.normalize_choice("exposurecompensation", "1", EC_C), ("1", ""))
+        v, note = ai.normalize_choice("exposurecompensation", "-0.7", EC_C)
+        self.assertIsNone(v)
+        self.assertIn("-0.6", note)
+
+    def test_imageformat(self):
+        self.assertEqual(ai.normalize_choice("imageformat", "L", QF_C), ("L", ""))
+        self.assertEqual(ai.normalize_choice("imageformat", "RAW+L", QF_C), ("RAW + L", ""))
+        v, note = ai.normalize_choice("imageformat", "raw", QF_C)
+        self.assertEqual(v, "RAW + L")
+        self.assertTrue(note)
+
+    def test_mode_aliases(self):
+        self.assertEqual(ai.normalize_choice("autoexposuremode", "m", MD_C), ("Manual", ""))
+        self.assertEqual(ai.normalize_choice("autoexposuremode", "Av", MD_C), ("AV", ""))
+        self.assertEqual(ai.normalize_choice("autoexposuremode", "手动", MD_C), ("Manual", ""))
+        self.assertEqual(ai.normalize_choice("autoexposuremode", "光圈优先", MD_C), ("AV", ""))
+        self.assertEqual(ai.normalize_choice("autoexposuremode", "快门优先", MD_C), ("TV", ""))
+        self.assertIsNone(ai.normalize_choice("autoexposuremode", "X", MD_C)[0])
+
+    def test_no_choices(self):
+        self.assertIsNone(ai.normalize_choice("aperture", "5.6", [])[0])
+
+
+class TestLlmSetIntent(unittest.TestCase):
+    def test_llm_can_return_set(self):
+        orig = ai.llm_chat
+        try:
+            ai.llm_chat = lambda cfg, system, user, timeout=20: '{"intent":"set","param":"iso","value":"800","reply":"好"}'
+            r = ai.interpret("画面有点闷", {"status": {"iso": "400"}}, cfg={"provider": "deepseek", "model": "x"})
+            self.assertEqual((r["intent"], r["param"], r["value"]), ("set", "iso", "800"))
+            # param 不合法 → 不执行，变 chat 追问
+            ai.llm_chat = lambda cfg, system, user, timeout=20: '{"intent":"set","param":"hack","value":"1","reply":""}'
+            r2 = ai.interpret("画面有点闷", {}, cfg={"provider": "deepseek", "model": "x"})
+            self.assertEqual(r2["intent"], "chat")
+        finally:
+            ai.llm_chat = orig
+
+
+class TestQualitative(unittest.TestCase):
+    def test_parse_qualitative(self):
+        self.assertEqual(ai.parse_set_command("帮我把光圈尽量开大"), {"param": "aperture", "value": "最大"})
+        self.assertEqual(ai.parse_set_command("光圈再收小一点"), {"param": "aperture", "value": "收小"})
+        self.assertEqual(ai.parse_set_command("把ISO调高一档"), {"param": "iso", "value": "高一档"})
+        self.assertEqual(ai.parse_set_command("曝光补偿归零"), {"param": "exposurecompensation", "value": "归零"})
+        self.assertEqual(ai.parse_set_command("快门快一点"), {"param": "shutterspeed", "value": "快一点"})
+
+    def test_qualitative_value(self):
+        self.assertEqual(ai.qualitative_value("aperture", "最大", "5.6", AP_C), "4")
+        self.assertEqual(ai.qualitative_value("aperture", "最小", "4", AP_C), "22")
+        self.assertEqual(ai.qualitative_value("aperture", "开大", "5.6", AP_C), "5")
+        self.assertEqual(ai.qualitative_value("aperture", "收小", "5.6", AP_C), "6.3")
+        self.assertEqual(ai.qualitative_value("iso", "高一档", "2000", ISO_C), "2500")
+        self.assertEqual(ai.qualitative_value("iso", "低一档", "400", ISO_C), "320")
+        self.assertEqual(ai.qualitative_value("iso", "最高", "400", ISO_C), "3200")
+        self.assertEqual(ai.qualitative_value("exposurecompensation", "归零", "1.3", EC_C), "0")
+        self.assertEqual(ai.qualitative_value("exposurecompensation", "加一档", "0", EC_C), "0.7")
+        self.assertEqual(ai.qualitative_value("shutterspeed", "快一档", "1/125", SH_C), "1/250")
+        self.assertEqual(ai.qualitative_value("shutterspeed", "慢一档", "1/125", SH_C), "0.3")  # SH_C 里 1/125 的下一慢档是 0.3s
+        self.assertIsNone(ai.qualitative_value("aperture", "随便", "4", AP_C))
+        self.assertIsNone(ai.qualitative_value("aperture", "最大", "4", []))
+
+    def test_interpret_routes_qualitative_to_set(self):
+        r = ai.interpret("帮我把光圈尽量开大", {}, cfg={"provider": "none"})
+        self.assertEqual((r["intent"], r["param"], r["value"]), ("set", "aperture", "最大"))
+
+
 if __name__ == "__main__":
     unittest.main()

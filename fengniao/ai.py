@@ -66,7 +66,277 @@ def analyze_photo(path: str) -> dict:
 
 
 # ------------------------------------------------------------------ 规则分意图
-INTENTS = ("brighter", "darker", "blur", "retake", "shoot", "satisfied", "help", "chat")
+INTENTS = ("brighter", "darker", "blur", "retake", "shoot", "satisfied", "help", "chat", "set")
+
+# 「把光圈设为 2.8」这类直接设参数的指令：参数名 → (中文名, 同义词)
+SET_PARAMS = {
+    "aperture": ("光圈", ("光圈", "aperture", "f值")),
+    "shutterspeed": ("快门速度", ("快门速度", "快门", "曝光时间", "shutter")),
+    "iso": ("ISO 感光度", ("iso", "感光度")),
+    "exposurecompensation": ("曝光补偿", ("曝光补偿", "ev")),
+    "imageformat": ("画质", ("画质", "imageformat", "分辨率")),
+    "autoexposuremode": ("拍摄模式", ("拍摄模式", "autoexposuremode", "档位")),
+}
+
+# 拍摄模式/画质这类枚举值的中文 → 相机标签
+MODE_ALIASES = {
+    "manual": ("manual", "m", "手动", "手动档", "手动模式"),
+    "av": ("av", "光圈优先", "a"),
+    "tv": ("tv", "快门优先", "s"),
+    "p": ("p", "程序", "程序自动", "自动"),
+    "bulb": ("bulb", "b", "b门", "长曝"),
+    "a_dep": ("a-dep", "景深优先"),
+    "custom": ("custom", "自定义"),
+}
+
+
+def parse_set_command(text: str):
+    """识别「把 X 设为 Y」类直接设参数的指令 → {"param","value"}；不像就 None。
+
+    只认中等明确的形式（带参数关键词 + 数值/枚举），模糊说法留给 classify/大模型。
+    """
+    t = str(text or "").strip()
+    low = t.lower()
+    nospace = low.replace(" ", "")
+
+    def after(kw):
+        i = low.find(kw)
+        return low[i + len(kw):] if i >= 0 else ""
+
+    def first_num(s):
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", s)
+        return m.group(0) if m else None
+
+    if "光圈" in nospace:
+        rest = after("光圈")
+        v = first_num(rest)
+        if v:
+            return {"param": "aperture", "value": v.lstrip("+")}
+    if "iso" in nospace or "感光度" in nospace:
+        rest = after("iso") if "iso" in nospace else after("感光度")
+        if "自动" in rest or "auto" in rest:
+            return {"param": "iso", "value": "Auto"}
+        v = first_num(rest)
+        if v:
+            return {"param": "iso", "value": v.lstrip("+")}
+    if "快门" in nospace or "曝光时间" in nospace:
+        rest = after("快门") if "快门" in nospace else after("曝光时间")
+        m = re.search(r"(\d+\s*/\s*\d+|\d+(?:\.\d+)?)", rest)
+        if m:
+            return {"param": "shutterspeed", "value": m.group(0).replace(" ", "")}
+    if "曝光补偿" in nospace or "ev" in nospace:
+        rest = after("曝光补偿") if "曝光补偿" in nospace else after("ev")
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", rest)
+        if m:
+            return {"param": "exposurecompensation", "value": m.group(0)}
+    if "画质" in nospace:
+        rest = after("画质")
+        m = re.search(r"(raw\s*\+?\s*[cls]?|c?[lms]|raw)", rest)
+        if m:
+            return {"param": "imageformat", "value": re.sub(r"\s+", "", m.group(0)).upper()}
+    # 定性说法（不带数字）：光圈开大一点 / ISO 高一档 / 曝光补偿归零 / 快门快一点
+    if "光圈" in nospace:
+        rest = after("光圈")
+        if "尽量" in rest and "大" in rest:
+            return {"param": "aperture", "value": "最大"}
+        for kw in ("最大", "最开", "全开", "最小", "最收", "收小", "开大", "大一点", "小一点", "大些", "小些"):
+            if kw in rest:
+                return {"param": "aperture", "value": kw}
+    if "iso" in nospace or "感光度" in nospace:
+        rest = after("iso") if "iso" in nospace else after("感光度")
+        for kw in ("最高", "最低", "高一档", "低一档", "高一点", "低一点", "提高", "降低", "调高", "调低"):
+            if kw in rest:
+                return {"param": "iso", "value": kw}
+    if "快门" in nospace:
+        rest = after("快门")
+        for kw in ("最快", "最短", "最慢", "最长", "快一点", "慢一点", "加快", "放慢", "快一档", "慢一档"):
+            if kw in rest:
+                return {"param": "shutterspeed", "value": kw}
+    if "曝光补偿" in nospace:
+        rest = after("曝光补偿")
+        for kw in ("归零", "清零", "归0", "加一档", "减一档", "提一档", "降一档", "亮一点", "暗一点"):
+            if kw in rest:
+                return {"param": "exposurecompensation", "value": kw}
+    mode_words = ("manual", "a-dep", "av", "tv", "bulb", "手动", "光圈优先", "快门优先", "程序", "b门")
+    if "对焦" not in nospace and (
+            "拍摄模式" in nospace or "档位" in nospace
+            or ("档" in nospace and re.search(r"切到|调到|改成|设为|换到|换到|设成|换成|改为|转到", nospace))
+            or any(w in nospace for w in mode_words)):
+        rest = after("拍摄模式") if "拍摄模式" in nospace else nospace
+        m = re.search(r"(?:切到|调到|改成|设为|换到|设成|换成|改为|转到)([a-z\u4e00-\u9fff]{1,6})", rest)
+        if m:
+            token = m.group(1)
+        else:
+            m2 = re.search(r"(manual|a-dep|av|tv|bulb|m|p|a|s|b|手动|光圈优先|快门优先|程序|b门)", rest)
+            token = m2.group(1) if m2 else rest[:3]
+        token = re.sub(r"(档|模式)$", "", token) or token
+        return {"param": "autoexposuremode", "value": token}
+    return None
+
+
+def qualitative_value(param: str, value, current, choices):
+    """把「最大 / 开大一点 / 高一档 / 归零」这类定性说法换成相机 choices 里的具体标签；认不出返回 None。"""
+    v = str(value or "").strip().lower()
+    ch = [str(c) for c in (choices or [])]
+    if not v or not ch:
+        return None
+
+    def nums(parser):
+        out = []
+        for c in ch:
+            if c.strip().lower() in ("auto", "a"):
+                continue
+            n = parser(c)
+            if n is not None:
+                out.append((n, c))
+        out.sort()
+        return out
+
+    if param == "aperture":
+        items = nums(util.parse_number)
+        if not items:
+            return None
+        cur = util.parse_number(current) if current is not None else None
+        if any(k in v for k in ("最大", "最开", "全开", "开到最大", "max")):
+            return items[0][1]
+        if any(k in v for k in ("最小", "最收", "min")):
+            return items[-1][1]
+        if cur is not None:
+            idx = min(range(len(items)), key=lambda i: abs(items[i][0] - cur))
+            if any(k in v for k in ("开大", "大一点", "大些", "大点")):
+                return items[max(0, idx - 1)][1]
+            if any(k in v for k in ("收小", "小一点", "小些", "小点", "缩小")):
+                return items[min(len(items) - 1, idx + 1)][1]
+        return None
+    if param == "iso":
+        items = nums(util.parse_number)
+        if not items:
+            return None
+        if any(k in v for k in ("最高", "最大", "max")):
+            return items[-1][1]
+        if any(k in v for k in ("最低", "最小", "min")):
+            return items[0][1]
+        if any(k in v for k in ("高一点", "高一档", "提高", "大一点", "调高", "高些")):
+            return plan_iso_step(current, ch, +1, "normal")
+        if any(k in v for k in ("低一点", "低一档", "降低", "小一点", "调低", "低些")):
+            return plan_iso_step(current, ch, -1, "normal")
+        return None
+    if param == "shutterspeed":
+        items = nums(util.parse_seconds)
+        if any(k in v for k in ("最快", "最短")):
+            return items[0][1] if items else None
+        if any(k in v for k in ("最慢", "最长")):
+            return items[-1][1] if items else None
+        if any(k in v for k in ("快一点", "快一档", "加快", "快些")):
+            return plan_shutter_step(current, ch, -1, "normal")
+        if any(k in v for k in ("慢一点", "慢一档", "放慢", "慢些")):
+            return plan_shutter_step(current, ch, +1, "normal")
+        return None
+    if param == "exposurecompensation":
+        items = nums(util.parse_ev)
+        if not items:
+            return None
+        if any(k in v for k in ("归零", "清零", "归0", "变0", "回到0", "设零", "调零")):
+            return min(items, key=lambda it: abs(it[0]))[1]
+        if any(k in v for k in ("加一档", "提一档", "加一点", "亮一点", "提高", "加些")):
+            return plan_ev_step(current, ch, +1, "normal")
+        if any(k in v for k in ("减一档", "降一档", "暗一点", "降一点", "降低", "压一点")):
+            return plan_ev_step(current, ch, -1, "normal")
+        return None
+    return None
+
+
+def normalize_choice(param: str, value, choices) -> tuple:
+    """把用户说的值映射到相机实际 choices 里的标签。返回 (标签 or None, 说明 or "")。
+
+    对不上（例如这支镜头最大只有 f/4 却要 f/2.8）就返回 None 并说明原因——不许假装设成功。
+    """
+    choices = [str(c) for c in (choices or [])]
+    v = str(value or "").strip()
+    lbl = SET_PARAMS.get(param, (param,))[0]
+    if not v:
+        return None, "没说要设成多少"
+    if not choices:
+        return None, "读不到可选值（相机没连，或这个机型不给选单）"
+    vlow = v.lower().strip()
+    # 完全相等（忽略大小写/空格）
+    for c in choices:
+        if c.strip().lower() == vlow:
+            return c, ""
+    if param in ("aperture", "iso", "exposurecompensation"):
+        if param == "iso" and vlow in ("auto", "自动", "a"):
+            for c in choices:
+                if c.strip().lower() == "auto":
+                    return c, ""
+        want = util.parse_number(v) if param != "exposurecompensation" else util.parse_ev(v)
+        if want is None:
+            return None, "没听懂这个数值：" + v
+        vals = []
+        for c in choices:
+            n = util.parse_ev(c) if param == "exposurecompensation" else util.parse_number(c)
+            if n is not None and not (param == "iso" and c.strip().lower() in ("auto", "a")):
+                vals.append((n, c))
+        if not vals:
+            return None, "这个参数没有可用的数字档位"
+        vals.sort()
+        exact = [c for n, c in vals if abs(n - want) < 1e-6]
+        if exact:
+            return exact[0], ""
+        lo, hi = vals[0], vals[-1]
+        if param == "aperture" and want < lo[0]:
+            return None, f"镜头最大光圈只到 f/{lo[0]:g}，设不了 f/{want:g}（可选 {lo[1]} ~ {hi[1]}）"
+        if param == "aperture" and want > hi[0]:
+            return None, f"最小光圈只到 f/{hi[0]:g}，设不了 f/{want:g}"
+        if param == "iso" and (want < lo[0] or want > hi[0]):
+            return None, f"ISO 范围是 {lo[1]} ~ {hi[1]}，设不了 {v}"
+        nearest = min(vals, key=lambda it: abs(it[0] - want))
+        return None, f"没有 {v} 这一档，最接近的是 {nearest[1]}（说「{lbl}设为{nearest[1]}」我就设）"
+    if param == "shutterspeed":
+        vv = v.lower()
+        if re.fullmatch(r"\d+(?:\.\d+)?", vv) and float(vv) > 1 and "/" not in vv:
+            want = 1.0 / float(vv)         # 说 "125" 就是 1/125 秒（不带 s 的整数都是分母）
+        else:
+            want = util.parse_seconds(vv)
+        if want is None:
+            return None, "没听懂这个快门值：" + v
+        items = []
+        for c in choices:
+            s = util.parse_seconds(c)
+            if s:
+                items.append((s, c))
+        if not items:
+            return None, "这档下快门没有可选值（Av/Tv/P 档相机只给 auto）"
+        exact = [c for s, c in items if abs(s - want) / max(s, 1e-6) < 0.02]
+        if exact:
+            return exact[0], ""
+        nearest = min(items, key=lambda it: abs(it[0] - want))
+        return None, f"没有 {v} 这一档，最接近的是 {nearest[1]}（说「{lbl}设为{nearest[1]}」我就设）"
+    if param == "imageformat":
+        key = re.sub(r"[^a-z+0-9]", "", vlow)
+        for c in choices:
+            if re.sub(r"[^a-z+0-9]", "", c.lower()) == key:
+                return c, ""
+        hits = [c for c in choices if key and key in re.sub(r"[^a-z+0-9]", "", c.lower())]
+        if hits:
+            return hits[0], f"「{v}」按 {hits[0]} 算"
+        return None, f"画质没有「{v}」这一项（可选：{' / '.join(choices[:6])} …）"
+    if param == "autoexposuremode":
+        group = None
+        for canon, al in MODE_ALIASES.items():
+            if vlow == canon or vlow in al:
+                group = al
+                break
+        alias = group or (vlow,)
+        for c in choices:
+            cl = c.strip().lower()
+            if cl == vlow or cl in alias or any(a == cl for a in alias):
+                return c, ""
+        for c in choices:
+            cl = c.strip().lower()
+            if any(a and (a in cl or cl in a) for a in alias):
+                return c, ""
+        return None, f"没有「{v}」这个拍摄模式（可选：{' / '.join(choices[:8])}）"
+    return None, "这个参数不支持直接设置"
 
 _RULES = (
     ("satisfied", ("满意", "可以了", "就这样", "行了", "不错", "很好", "好了", "挺好", "完美", "够了", "停",
@@ -326,12 +596,17 @@ def _post_json(url: str, payload: dict, headers=None, timeout: float = 20.0) -> 
 
 
 _SYSTEM = """你是「风鸟摄影助手」里的相机助手（用户在电脑上遥控一台 Canon EOS 5D Mark II）。
-把用户这句话理解成下面 8 个意图之一，只输出 JSON，不要其它文字：
+把用户这句话理解成下面 9 个意图之一，只输出 JSON，不要其它文字：
 intent: "brighter"=嫌暗要更亮 | "darker"=嫌亮/过曝 | "blur"=嫌糊/抖/没对上焦 | "retake"=重拍一张 |
-        "shoot"=让拍一张 | "satisfied"=满意/就这样 | "help"=问能干什么 | "chat"=其它（问当前参数/问建议）
+        "shoot"=让拍一张 | "satisfied"=满意/就这样 | "help"=问能干什么 |
+        "set"=要求把某个参数设成某个值（这时还要给 param 和 value） | "chat"=其它（问当前参数/问建议）
+param（仅 set）："aperture" | "shutterspeed" | "iso" | "exposurecompensation" | "imageformat" | "autoexposuremode"
+value（仅 set）：**必须是上下文「可选xxx」列表里实际存在的一个值**（如 "2.8"、"1/125"、"400"、"L"、"Manual"）；
+        列表里没有（比如镜头最大光圈只有 f/4 却要 2.8）就别用 set，改用 chat 说明做不到
 amount: "slight" | "normal" | "strong"（默认 normal）
 reply: 一句中文回话；问参数或问建议就照给的上下文说，不要编数字。
-输出：{"intent":"...","amount":"...","reply":"..."}"""
+**reply 只负责说话，绝对不要声称已经设置/已经调整/已经拍好**——真正的动作由系统执行后另行回报。
+输出：{"intent":"...","amount":"...","param":"...","value":"...","reply":"..."}"""
 
 
 def llm_chat(cfg: dict, system: str, user: str, timeout: float = 20.0):
@@ -381,6 +656,10 @@ def _parse_llm_json(text):
 
 def interpret(text: str, ctx: dict | None = None, cfg: dict | None = None) -> dict:
     """文本 → {intent, amount, reply, source}。规则优先；没命中再问大模型；都不行回帮助。"""
+    sc = parse_set_command(text)
+    if sc:
+        return {"intent": "set", "param": sc["param"], "value": sc["value"], "amount": "normal",
+                "reply": "", "source": "rule"}
     intent, amount = classify(text)
     if intent:
         return {"intent": intent, "amount": amount, "reply": _stock_reply(intent, amount), "source": "rule"}
@@ -395,6 +674,10 @@ def interpret(text: str, ctx: dict | None = None, cfg: dict | None = None) -> di
         if last:
             brief += (f"上一张成片：中位亮度 {last.get('median', 0):.2f} 高光溢出 {last.get('clip_hi', 0) * 100:.1f}% "
                       f"清晰度 {last.get('sharp', 0):.0f}\n")
+        for _k in ("aperture", "shutterspeed", "iso", "exposurecompensation", "imageformat", "autoexposuremode"):
+            _cs = [str(x) for x in (st.get("choices_" + _k) or [])]
+            if _cs:
+                brief += f"可选{_k}：" + "、".join(_cs[:24]) + ("…" if len(_cs) > 24 else "") + "\n"
         persona = ""
         a = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else None
         if a and a.get("persona"):
@@ -404,9 +687,18 @@ def interpret(text: str, ctx: dict | None = None, cfg: dict | None = None) -> di
             it = str(out.get("intent") or "").strip().lower()
             am = str(out.get("amount") or "").strip().lower()
             rp = str(out.get("reply") or "").strip()
+            par = str(out.get("param") or "").strip().lower()
+            val = str(out.get("value") or "").strip()
             if it in INTENTS:
                 if am not in ("slight", "normal", "strong"):
                     am = "normal"
+                if it == "set":
+                    if par in SET_PARAMS and val:
+                        return {"intent": "set", "param": par, "value": val, "amount": am,
+                                "reply": rp, "source": cfg.get("provider", "llm")}
+                    return {"intent": "chat", "amount": am,
+                            "reply": rp or ("要设哪个参数、设成多少？目前能设：光圈 / 快门 / ISO / 曝光补偿 / 画质 / 拍摄模式"),
+                            "source": cfg.get("provider", "llm")}
                 return {"intent": it, "amount": am, "reply": rp or _stock_reply(it, am),
                         "source": cfg.get("provider", "llm")}
         return {"intent": "chat", "amount": "normal", "reply": "没太听懂，我按字面没法判断。" + _HELP,

@@ -612,17 +612,23 @@ class App:
                 r = ai_mod.interpret(text, ctx, cfg=cfg)
                 if r.get("reply"):
                     self.ui(self._chat_add, "风鸟", r["reply"])
-                self._ai_run(r.get("intent") or "help", r.get("amount") or "normal")
+                self._ai_run(r)
             except Exception as e:
                 self.ui(self._chat_add, "风鸟", f"✗ 出错了：{e}")
         self._enqueue("call", fn=go)
 
-    def _ai_run(self, intent, amount):
-        """worker 线程：按意图执行（调参 → 再拍 → 体检 → 回话）。"""
+    def _ai_run(self, res):
+        """worker 线程：按意图执行（设参数 / 调参 → 再拍 → 体检 → 回话）。"""
+        intent = res.get("intent") or "help"
+        amount = res.get("amount") or "normal"
         c = self.console
-        if intent == "chat":
+        if intent in ("chat", "help"):
             return
-        if intent == "help":
+        if intent == "set":
+            if c is None:
+                self._chat("相机没连上（MENU → 风鸟 → 重连相机 试一下）")
+                return
+            self._ai_set_param(c, res.get("param"), res.get("value"))
             return
         if intent == "satisfied":
             p = (self.last_shot or {}).get("path") or ""
@@ -648,6 +654,55 @@ class App:
 
     def _chat(self, text):
         self.ui(self._chat_add, "风鸟", text)
+
+    def _ai_set_param(self, c, param, value):
+        """把参数设成用户说的值：先对相机真实可选值，设完读回确认；对不上就直说，绝不假报成功。"""
+        if param not in ai_mod.SET_PARAMS:
+            self._chat("不支持直接设这个参数；能设：光圈 / 快门 / ISO / 曝光补偿 / 画质 / 拍摄模式")
+            return
+        label = ai_mod.SET_PARAMS[param][0]
+        st = dict(self.status or {})
+        choices = st.get("choices_" + param) or []
+        # Av/Tv/P 档下快门/光圈相机只给 auto：先切 M 档再设（和菜单里点改一个逻辑）
+        if param in ("shutterspeed", "aperture") and len(choices) <= 1:
+            cur_mode = str(st.get("autoexposuremode") or "")
+            mode_choices = st.get("choices_autoexposuremode") or []
+            if "Manual" in mode_choices and cur_mode.lower() not in ("manual", "m"):
+                try:
+                    c.set_param("autoexposuremode", "Manual")
+                    self.status["autoexposuremode"] = "Manual"
+                    with c.lock:
+                        choices = c.s.choices(param)
+                    self.status["choices_" + param] = choices
+                    self._chat(f"{cur_mode} 档下{label}是自动的，已切到 M 档（Manual）")
+                except Exception as e:
+                    self._chat(f"✗ 切 M 档失败：{e}")
+                    return
+        cur = st.get(param)
+        # 「最大 / 开大一点 / 高一档 / 归零」这类定性说法先换成具体档位
+        qv = ai_mod.qualitative_value(param, value, cur, choices)
+        if qv is not None:
+            value = qv
+        target, note = ai_mod.normalize_choice(param, value, choices)
+        if target is None:
+            self._chat(f"✗ 没设{label}：{note}")
+            return
+        if str(target) == str(cur):
+            self._chat(f"{label}现在已经是 {cur}，没动")
+            return
+        try:
+            now = c.set_param(param, target)
+        except Exception as e:
+            self._chat(f"✗ 设{label} {target} 失败：{e}")
+            return
+        self.status[param] = now
+        if note:
+            self._chat("⚠ " + note)
+        if str(now) == str(target):
+            self._chat(f"✓ {label} = {now}（相机读回确认）")
+        else:
+            self._chat(f"⚠ 想设 {target}，相机读回是 {now}（以读回为准）")
+        self._refresh_status()
 
     def _shot_measure(self, c) -> dict:
         """worker 线程：拍一张 + 成片体检 + 记 last_shot；UI 侧更新缩略图 + 液晶图像确认。"""
