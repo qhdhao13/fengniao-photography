@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""风鸟摄影助手 · 图形界面（Tkinter + 常驻 python-gphoto2 会话）。
+"""风鸟摄影助手 · 5D2 机背仿真图形界面（Tkinter + 常驻 python-gphoto2 会话）。
 
-和网页控制台同一个数据层（fengniao.eosrpc.Session / webapp.Console）：
-- 实时取景 1.5-2fps（同一 PTP 会话里连续取帧，不是每条命令重开相机）
-- 拍摄 / 放大 / 改参数 / 画质优先测光 / 构图评分 都在这个会话里做
-- 只吃文件的工具（分析/出片/堆栈/诊断）照样走 CLI 子进程
-- 需要独占相机的长任务（延时/BULB/对焦辅助/真机冒烟/网页控制台/终端菜单）：
-  先把 GUI 会话释放，再开终端窗口跑，跑完点「重连相机」
+窗口就是一台 EOS 5D Mark II 的机背：左边 4:3 液晶屏，右边机背按键。按键都能用：
 
-启动：`python3 fengniao/gui.py`；冒烟：FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py
+  MENU    菜单（拍摄 / 回放 / 风鸟 / 设置 四个页签）
+  INFO.   取景叠层：全显 → 精简 → 关（回放里是信息条开关）
+  ▶       回放最近的照片（再按回实时取景）
+  🗑       回放里删当前照片（先问一句）；菜单里也能删最新一张
+  🔍      放大：全幅 → 5x → 10x（回放里也是放大）
+  SET     确认 / 进入编辑；动作项直接执行
+  转盘    菜单：移动；编辑：改值；实时取景：光圈 ±1 档；回放：翻页
+  主转盘  实时取景：快门 ±1 档；菜单：翻页签；编辑：改值
+  快门    拍一张（空格键同）
+
+渲染全在 fengniao/panel5d2.py（纯 PIL：机背底图 / 取景叠层 / 菜单 / 回放 / LCD 质感）；
+本文件只管事件、状态机、相机会话和线程。
+
+启动：python3 fengniao/gui.py；冒烟：FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py
 """
 from __future__ import annotations
 
@@ -16,15 +24,15 @@ import io
 import os
 import queue
 import signal
-from collections import deque
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections import deque
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog
 
 try:
     from PIL import Image, ImageTk
@@ -32,7 +40,8 @@ except Exception:  # pragma: no cover
     Image = None
 
 HOME_OUT = os.path.expanduser("~/Pictures/风鸟摄影")
-BG, PANEL, FG, MUTED, ACCENT, OK, WARN = "#14171c", "#1d2229", "#e6e6e6", "#98a2b3", "#2b6cb0", "#2f855a", "#b7791f"
+OUTDIR = os.path.join(HOME_OUT, "gui")          # Console.shoot() 存这里（和网页控制台一致）
+BG = "#0b0c0d"
 
 
 def sharp_of(im) -> float:
@@ -62,12 +71,15 @@ if PROJ not in sys.path:
 PY = sys.executable
 FN = [PY, os.path.join(PROJ, "bin", "fengniao")]
 
+from fengniao import panel5d2 as p5
 from fengniao import compose as compose_mod
 from fengniao import exposure as exposure_mod
 from fengniao import presets as presets_mod
 from fengniao.eosrpc import ZOOM_LEVELS, Session
 from fengniao.gphoto import ConfigValue
 from fengniao.webapp import Console
+
+PRESET_NAMES = ("bird", "moon", "stars", "snow", "portrait", "traffic")
 
 
 class SessionCamera:
@@ -105,160 +117,199 @@ class SessionCamera:
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("风鸟摄影助手")
-        root.geometry("1240x800")
-        root.minsize(980, 640)
+        root.title("风鸟摄影助手 · EOS 5D Mark II")
+        root.geometry("1160x812")
+        root.minsize(900, 620)
         root.configure(bg=BG)
         self.jobs: queue.Queue = queue.Queue()
-        self._ui_q: queue.Queue = queue.Queue()  # Tk 不是线程安全的：worker 只往这里塞，主线程 _pump 里执行
+        self._ui_q: queue.Queue = queue.Queue()   # Tk 不是线程安全：worker 只往这里塞，主线程 _pump 执行
         self.live_on = True
-        self.zoom = 0
         self.console = None
         self.tmpdir = tempfile.mkdtemp(prefix="fengniao_gui_")
-        self._photo = None
-        self._frame_n = 0
-        self._last_status_ts = 0.0
         self._closing = False
-        self._latest = None          # {"im": PIL, "seq": int, "sharp": float|None, "t": float, "zoom": int}
+        self._seq = 0
+        self._grab_n = 0
+        self._latest = None
         self._shown_seq = 0
-        self._drawn_sharp = None
-        self._ft = deque(maxlen=60)  # 最近 60 帧的抓取时间戳，算 fps
+        self._last_render = 0.0
+        self._last_status_ts = 0.0
+        self._ft: deque = deque(maxlen=60)
         self._last_sharp = None
-        self._disp_size = (860, 560)
+        self._extra = {"sharp": None, "fps": 0.0, "lag_ms": 0}
+        self.status: dict = {}
+        self._files_cache = ([], 0.0)
+
+        # 界面状态（UI 线程改，worker 只读 self.snap 快照）
+        self.mode = "live"                 # live | menu | play
+        self.info_level = 0                # 0 全显 / 1 精简 / 2 关
+        self.grid = False
+        self.lcd_filter = True             # 5D2 LCD 质感（可关）
+        self.chrome = True                 # False = 仅液晶（F9）
+        self.zoom = 0
+        self.menu = {"page": 0, "sel": 0, "edit": False, "pending": None, "scroll": 0}
+        self.play = {"files": [], "index": 0, "info": 0, "im": None, "name": "", "exif": {}}
+        self.pages: list = []
+        self.snap: dict = {}
+        self._dirty = True
+        self._press = None
+
+        # 窗口布局（设计坐标 → 窗口坐标）
+        self._win_px = (1160, 812)
+        self._chrome_base = None
+        self._chrome_px = None
+        self._s, self._ox, self._oy = 1.0, 0.0, 0.0
+        self._screen_origin = (0, 0)
+        self._screen_px = (672, 504)
+        self._bg_photo = None
+        self._lcd_photo = None
+
+        self._log_lines: deque = deque(maxlen=400)
+        self._log_win = None
+        self._log_text = None
+
         self._build_ui()
+        self._rebuild_pages()
+        self._publish_snap()
         threading.Thread(target=self._worker, daemon=True).start()
         self.root.after(150, self._pump)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
-    # ---------------- UI ----------------
-    def _btn(self, parent, text, cmd, bg=ACCENT):
-        return tk.Button(parent, text=text, command=cmd, bg=bg, fg="white", activebackground="#3b82f6",
-                         activeforeground="white", relief="flat", bd=0, padx=8, pady=5, cursor="hand2")
-
+    # ================================================================ UI 骨架
     def _build_ui(self):
         r = self.root
-        top = tk.Frame(r, bg=PANEL)
-        top.pack(side="top", fill="x")
-        self.lbl = {}
-        for key, w in (("model", 22), ("mode", 7), ("aperture", 6), ("iso", 8), ("shutter", 10),
-                       ("battery", 7), ("lens", 26)):
-            f = tk.Frame(top, bg=PANEL)
-            f.pack(side="left", padx=10, pady=6)
-            self.lbl[key] = tk.Label(f, text="–", bg=PANEL, fg=FG, font=("Helvetica", 12, "bold"), width=w, anchor="w")
-            self.lbl[key].pack(anchor="w")
-        self.lbl["badge"] = tk.Label(top, text="正在连接相机…", bg=PANEL, fg=WARN, font=("Helvetica", 11))
-        self.lbl["badge"].pack(side="right", padx=12)
-
-        body = tk.Frame(r, bg=BG)
-        body.pack(fill="both", expand=True)
-
-        left = tk.Frame(body, bg="#000")
-        left.pack(side="left", fill="both", expand=True, padx=(10, 6), pady=8)
-        self.canvas = tk.Label(left, bg="#000", fg="#666", text="正在连接相机…", font=("Helvetica", 15))
+        self.canvas = tk.Canvas(r, bg=BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Configure>", self._on_canvas_resize)
-        bar = tk.Frame(left, bg="#000")
-        bar.pack(fill="x")
-        for lvl, txt in ((0, "全幅"), (5, "5x 放大"), (10, "10x 放大")):
-            self._btn(bar, txt, lambda l=lvl: self.set_zoom(l), bg=("#2d3748" if lvl else ACCENT)).pack(
-                side="left", padx=4, pady=4)
-        self.lbl["sharp"] = tk.Label(bar, text="清晰度 –", bg="#000", fg="#f6e05e", font=("Helvetica", 13, "bold"))
-        self.lbl["sharp"].pack(side="left", padx=12)
-        self.lbl["live_info"] = tk.Label(bar, text="", bg="#000", fg=MUTED, font=("Helvetica", 11))
-        self.lbl["live_info"].pack(side="right", padx=10)
+        self._bg_item = self.canvas.create_image(0, 0, anchor="nw")
+        self._lcd_item = self.canvas.create_image(0, 0, anchor="nw")
+        self.canvas.bind("<Configure>", self._on_configure)
+        self.canvas.bind("<Button-1>", self._on_press)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        r.bind("<space>", lambda e: self._press_action("shutter"))
+        r.bind("<Key-m>", lambda e: self.toggle_menu())
+        r.bind("<Key-i>", lambda e: self.cycle_info())
+        r.bind("<Key-p>", lambda e: self.toggle_play())
+        r.bind("<Return>", lambda e: self._press_action("set"))
+        r.bind("<Left>", lambda e: self._rotate(-1))
+        r.bind("<Right>", lambda e: self._rotate(1))
+        r.bind("<Up>", lambda e: self._rotate(-1))
+        r.bind("<Down>", lambda e: self._rotate(1))
+        r.bind("<plus>", lambda e: self.cycle_zoom())
+        r.bind("<equal>", lambda e: self.cycle_zoom())
+        r.bind("<minus>", lambda e: self.cycle_zoom(-1))
+        r.bind("<Key-0>", lambda e: self.set_zoom(0))
+        r.bind("<F11>", lambda e: self._set_fullscreen(not self._is_fs()))
+        r.bind("<Escape>", lambda e: self._set_fullscreen(False))
+        r.bind("<F9>", lambda e: self.toggle_chrome())
+        self.say("就绪：窗口是 5D2 机背。MENU 菜单 · INFO. 显示 · ▶ 回放 · 🔍 放大 · 转盘 光圈 · 主转盘 快门 · 空格 拍")
 
-        right = tk.Frame(body, bg=PANEL, width=330)
-        right.pack(side="right", fill="y", padx=(0, 10), pady=8)
-        right.pack_propagate(False)
-        self.right_panel = right
+    # ---------------- 布局（窗口尺码 → 机背缩放 + 液晶区） ----------------
+    def _on_configure(self, e):
+        if e.width < 10 or e.height < 10:
+            return
+        self._win_px = (e.width, e.height)
+        self._apply_layout()
 
-        def section(title):
-            f = tk.Frame(right, bg=PANEL)
-            f.pack(fill="x", padx=12, pady=(10, 0))
-            tk.Label(f, text=title, bg=PANEL, fg=MUTED, font=("Helvetica", 10)).pack(anchor="w")
-            row = tk.Frame(right, bg=PANEL)
-            row.pack(fill="x", padx=8, pady=(2, 0))
-            return row
+    def _apply_layout(self):
+        W, H = self._win_px
+        if W < 10 or H < 10:
+            return
+        if self.chrome:
+            s = min(W / float(p5.DESIGN_W), H / float(p5.DESIGN_H))
+            ox = (W - p5.DESIGN_W * s) / 2.0
+            oy = (H - p5.DESIGN_H * s) / 2.0
+            sz = (max(1, int(round(p5.DESIGN_W * s))), max(1, int(round(p5.DESIGN_H * s))))
+            if self._chrome_px != sz:
+                self._chrome_px = sz
+                if self._chrome_base is None:
+                    self._chrome_base = p5.render_chrome()
+                self._bg_photo = ImageTk.PhotoImage(self._chrome_base.resize(sz, p5.LANCZOS))
+                self.canvas.itemconfigure(self._bg_item, image=self._bg_photo)
+            self.canvas.coords(self._bg_item, int(round(ox)), int(round(oy)))
+            lx, ly, lw, lh = p5.LCD
+            sx0, sy0 = ox + lx * s, oy + ly * s
+            sc_w, sc_h = int(round(lw * s)), int(round(lh * s))
+        else:
+            s, ox, oy = 1.0, 0.0, 0.0
+            self.canvas.itemconfigure(self._bg_item, image="")
+            sc_w = min(W, int(H * 4 / 3))
+            sc_h = int(round(sc_w * 3 / 4))
+            if sc_h > H:
+                sc_h = H
+                sc_w = int(round(sc_h * 4 / 3))
+            sx0, sy0 = (W - sc_w) / 2.0, (H - sc_h) / 2.0
+        self._s, self._ox, self._oy = s, ox, oy
+        self._screen_origin = (int(round(sx0)), int(round(sy0)))
+        sz2 = (max(16, int(sc_w)), max(16, int(sc_h)))
+        if self._screen_px != sz2:
+            self._screen_px = sz2
+            self._latest = None          # 尺寸变了，旧帧作废
+        self.canvas.coords(self._lcd_item, self._screen_origin[0], self._screen_origin[1])
+        self._dirty = True
 
-        row = section("拍摄")
-        self._btn(row, "拍一张", self.shoot, OK).pack(side="left", padx=2, pady=2)
-        self._btn(row, "连拍…", self.shoot_burst).pack(side="left", padx=2)
-        self._btn(row, "构图评分", self.compose).pack(side="left", padx=2)
+    def _set_chrome(self, on: bool):
+        on = bool(on)
+        if self.chrome == on:
+            return
+        self.chrome = on
+        self._apply_layout()
+        self.say("面板：机背" if self.chrome else "面板：仅液晶（监视器，F9 切回）")
 
-        row = section("测光")
-        self._btn(row, "画质优先测光", self.auto_quality, OK).pack(side="left", padx=2)
-        self._btn(row, "普通测光", self.auto_plain).pack(side="left", padx=2)
+    def toggle_chrome(self):
+        self._set_chrome(not self.chrome)
+        self._rebuild_pages()
+        self._publish_snap()
 
-        row = section("参数（改完点应用）")
-        self.vars = {}
-        for i, (name, label) in enumerate((("aperture", "光圈"), ("iso", "ISO"), ("shutterspeed", "快门"))):
-            tk.Label(row, text=label, bg=PANEL, fg=FG, width=4, anchor="e").grid(row=i, column=0, pady=2)
-            v = tk.StringVar()
-            cb = ttk.Combobox(row, textvariable=v, width=16, state="readonly")
-            cb.grid(row=i, column=1, padx=4, pady=2)
-            self.vars[name] = (cb, v)
-        self._btn(row, "应用", self.apply_params, OK).grid(row=0, column=2, rowspan=2, padx=4, sticky="ns")
-        self._btn(row, "刷新", lambda: self._enqueue("refresh")).grid(row=2, column=2, padx=4)
-
-        row = section("预设")
-        self.preset_var = tk.StringVar()
-        self.preset_cb = ttk.Combobox(row, textvariable=self.preset_var, width=14, state="readonly")
-        self.preset_cb.pack(side="left", padx=2)
-        self.preset_cb["values"] = ["bird", "moon", "stars", "snow", "portrait", "traffic"]
-        self._btn(row, "套用", self.apply_preset).pack(side="left", padx=2)
-
-        row = section("长曝光 / 延时 / 对焦（终端窗口跑，先释放相机）")
-        self._btn(row, "BULB…", self.bulb, WARN).pack(side="left", padx=2)
-        self._btn(row, "延时…", self.timelapse).pack(side="left", padx=2)
-        self._btn(row, "对焦…", self.focus_assist).pack(side="left", padx=2)
-
-        row = section("文件工具（不吃相机）")
-        self._btn(row, "存预览", self.save_preview).pack(side="left", padx=2)
-        self._btn(row, "曝光分析…", self.analyze).pack(side="left", padx=2)
-        self._btn(row, "出片…", self.make_video).pack(side="left", padx=2)
-        self._btn(row, "堆栈…", self.stack).pack(side="left", padx=2)
-
-        row = section("其它")
-        self._btn(row, "诊断", self.doctor, bg="#4a5568").pack(side="left", padx=2)
-        self._btn(row, "真机冒烟", self.smoke, bg="#4a5568").pack(side="left", padx=2)
-        self._btn(row, "网页控制台", self.open_web, bg="#4a5568").pack(side="left", padx=2)
-        row = tk.Frame(right, bg=PANEL)
-        row.pack(fill="x", padx=8, pady=(2, 0))
-        self._btn(row, "终端菜单", self.open_menu, bg="#4a5568").pack(side="left", padx=2)
-        self._btn(row, "重连相机", lambda: self._enqueue("reopen"), bg="#4a5568").pack(side="left", padx=2)
-
-        bottom = tk.Frame(self.root, bg=BG)
-        bottom.pack(fill="x", padx=10, pady=(0, 8))
-        self.log = tk.Text(bottom, height=7, bg="#0d1014", fg="#cfd8e3", insertbackground="#fff",
-                           relief="flat", font=("Menlo", 11), wrap="word")
-        sb = tk.Scrollbar(bottom, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
-        self.log.pack(side="left", fill="x", expand=True)
-        sb.pack(side="right", fill="y")
-        self.root.bind("<space>", lambda e: self.shoot())
-        self.root.bind("<plus>", lambda e: self._zoom_step(1))
-        self.root.bind("<equal>", lambda e: self._zoom_step(1))
-        self.root.bind("<minus>", lambda e: self._zoom_step(-1))
-        self.root.bind("<Key-0>", lambda e: self.set_zoom(0))
-        self.root.bind("<F11>", lambda e: self._toggle_fullscreen())
-        self.root.bind("<Escape>", lambda e: self._set_fullscreen(False))
-        self.root.bind("<F9>", lambda e: self._toggle_panel())
-        self.say("就绪。左侧实时取景，右侧直接操作；日志在下面。快捷键：空格拍 · +/-/0 缩放 · F11 全屏 · F9 隐藏面板")
-
-    # ---------------- 日志 / 调度 ----------------
+    # ================================================================ 日志
     def say(self, text: str):
         line = text.rstrip()
-        self.log.insert("end", line + "\n")
-        self.log.see("end")
-        # 同时落一份到 /tmp（LaunchServices 起的 app 看不到 stdout，排障用）
+        self._log_lines.append(line)
         try:
             with open("/tmp/fengniao-gui.log", "a", encoding="utf-8") as fh:
                 fh.write(time.strftime("%H:%M:%S ") + line + "\n")
         except Exception:
             pass
+        if self._log_text is not None:
+            self._refresh_log_win()
 
+    def _refresh_log_win(self):
+        try:
+            t = self._log_text
+            t.configure(state="normal")
+            t.delete("1.0", "end")
+            t.insert("end", "\n".join(self._log_lines))
+            t.see("end")
+            t.configure(state="disabled")
+        except Exception:
+            pass
+
+    def show_log(self):
+        try:
+            if self._log_win is not None and self._log_win.winfo_exists():
+                self._log_win.lift()
+                self._refresh_log_win()
+                return
+        except Exception:
+            pass
+        w = tk.Toplevel(self.root)
+        w.title("风鸟 · 日志")
+        w.geometry("860x420")
+        w.configure(bg="#0d0f11")
+        t = tk.Text(w, bg="#0d0f11", fg="#cfd8e3", insertbackground="#fff", relief="flat",
+                    font=("Menlo", 12), wrap="word")
+        sb = tk.Scrollbar(w, command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        t.pack(fill="both", expand=True)
+        self._log_win = w
+        self._log_text = t
+        self._log_lines.append("— 打开日志窗口 —")
+        self._refresh_log_win()
+
+    # ================================================================ 线程调度
     def ui(self, fn, *a):
-        """worker 线程 → 主线程：塞队列，由 _pump 在 Tk 主循环里执行（不能直接 root.after）。"""
+        """worker 线程 → 主线程：塞队列，_pump 在 Tk 主循环里执行。"""
         self._ui_q.put((fn, a))
 
     def _enqueue(self, kind, **kw):
@@ -269,39 +320,65 @@ class App:
             time.sleep(1.0)
             self._open_session()
         while not self._closing:
+            # 1) 排空命令队列
             try:
-                kind, kw = self.jobs.get(timeout=0.02 if self.live_on else 0.2)
+                kind, kw = self.jobs.get(timeout=0.02 if (self.mode == "live" and self.console is not None) else 0.05)
             except queue.Empty:
-                if self.live_on and self.console is not None:
-                    self._do_live()
-                else:
-                    time.sleep(0.1)
+                kind = None
+                kw = {}
+            if kind is not None:
+                try:
+                    if kind == "call":
+                        kw["fn"]()
+                    elif kind == "cli":
+                        self._run_cli(kw["args"])
+                    elif kind == "refresh":
+                        self._refresh_status()
+                    elif kind == "release":
+                        self._release_session(kw.get("then"))
+                    elif kind == "reopen":
+                        self._open_session()
+                    elif kind == "setp":
+                        self._apply_setp(kw["name"], kw["value"])
+                except Exception as e:
+                    self.ui(self.say, f"✗ {e}")
+                self._dirty = True
                 continue
-            try:
-                if kind == "call":
-                    kw["fn"]()
-                elif kind == "cli":
-                    self._run_cli(kw["args"])
-                elif kind == "refresh":
-                    self._refresh_status()
-                elif kind == "release":
-                    self._release_session(kw.get("then"))
-                elif kind == "reopen":
-                    self._open_session()
-            except Exception as e:
-                self.ui(self.say, f"✗ {e}")
+            # 2) 渲染
+            snap_mode = self.mode
+            if snap_mode == "live" and self.console is not None:
+                self._do_live()
+            else:
+                if self._dirty or (snap_mode == "live" and time.time() - self._last_render > 0.5):
+                    self._dirty = False
+                    self._render_static()
+                else:
+                    time.sleep(0.012)
+
+    def _run_cli(self, args, timeout=600):
+        """worker 线程跑 CLI 子进程（analyze / video / gif / stack / doctor），输出进日志。"""
+        t0 = time.time()
+        try:
+            p = subprocess.run(FN + args, capture_output=True, text=True, timeout=timeout)
+            out = (p.stdout or "") + (p.stderr or "")
+            rc = p.returncode
+        except Exception as e:
+            rc, out = 1, str(e)
+        block = f"$ fengniao {' '.join(args)}  ({time.time() - t0:.1f}s)\n{out.strip()}"
+        self.ui(self.say, block + ("\n✗ 失败" if rc else ""))
+        self.ui(self._rebuild_pages)
+        self.ui(self._publish_snap)
 
     def _open_session(self) -> bool:
         try:
             s = Session()
-            self.console = Console(s, os.path.join(HOME_OUT, "gui"), allow_movie=False)
-            self.ui(self._badge, "")
-            self.ui(self.say, "✓ 相机会话已连接（常驻 PTP，内存取帧实时取景）")
+            self.console = Console(s, OUTDIR, allow_movie=False)
+            self.ui(self.say, "✓ 相机会话已连接（常驻 PTP，内存取帧）")
             self._refresh_status()
+            self._dirty = True
             return True
         except Exception as e:
             self.console = None
-            self.ui(self._badge, "相机未连接/被占用")
             self.ui(self.say, f"✗ 打不开相机：{str(e)[:200]}")
             return False
 
@@ -314,7 +391,8 @@ class App:
                     c.s.close()
             except Exception:
                 pass
-            self.ui(self.say, "相机已释放（给终端任务用）；跑完点「重连相机」")
+            self.ui(self.say, "相机已释放（给终端任务用）；跑完按 MENU → 风鸟 → 重连相机")
+        self._dirty = True
         if then:
             self._spawn_terminal(then[0], then[1])
 
@@ -323,7 +401,7 @@ class App:
         if c is None:
             return
         try:
-            st = c.status()  # Console.status() 自己拿锁（threading.Lock 不可重入，外面不能再套）
+            st = c.status()
             self._last_status_ts = time.time()
             self.ui(self._show_status, st)
         except Exception as e:
@@ -332,59 +410,76 @@ class App:
                 self._release_session()
 
     def _show_status(self, st: dict):
-        self.lbl["model"].configure(text=st.get("cameramodel", "–"))
-        self.lbl["mode"].configure(text=st.get("autoexposuremode", "–"))
-        self.lbl["aperture"].configure(text="f/" + str(st.get("aperture", "–")))
-        self.lbl["iso"].configure(text="ISO " + str(st.get("iso", "–")))
-        self.lbl["shutter"].configure(text=str(st.get("shutterspeed", "–")))
-        self.lbl["battery"].configure(text="电 " + str(st.get("batterylevel", "–")))
-        self.lbl["lens"].configure(text=st.get("lensname", ""))
-        self._badge("")
-        for name, (cb, v) in self.vars.items():
-            vals = st.get("choices_" + name) or []
-            if vals and list(cb["values"]) != list(vals):
-                cb["values"] = vals
-            cur = str(st.get(name, ""))
-            if cur and (not v.get() or not vals or cur in vals):
-                v.set(cur)
+        self.status = dict(st)
+        self._rebuild_pages()
+        self._publish_snap()
 
-    def _badge(self, text):
-        self.lbl["badge"].configure(text=text)
-
-    # ---------------- 取景（worker 线程：抓帧→解码→缩放；主线程只负责贴图） ----------------
+    # ---------------- 取景帧 + 渲染 ----------------
     def _do_live(self):
         c = self.console
+        if c is None:
+            return
+        snap = self.snap
+        if snap.get("mode") != "live":
+            return
         try:
             with c.lock:
-                data = c.s.grab(zoom=c.zoom)  # 内存取帧，不落盘（落盘那路只有 2-4fps）
+                data = c.s.grab(zoom=self.zoom)
         except Exception as e:
             self.ui(self.say, f"⚠ 取景失败：{str(e)[:160]}")
             time.sleep(1.5)
             return
         t_grab = time.time()
-        self._frame_n += 1
+        self._grab_n += 1
         try:
             im = Image.open(io.BytesIO(data))
             im.load()
             im = im.convert("RGB")
-            tw, th = self._disp_size
-            if im.size[0] > tw or im.size[1] > th:
-                im.thumbnail((tw, th), Image.BILINEAR)
         except Exception:
             return
-        if self._frame_n % 6 == 0 or self._last_sharp is None:
+        if self._grab_n % 6 == 0 or self._last_sharp is None:
             try:
                 self._last_sharp = round(sharp_of(im), 1)
             except Exception:
                 pass
-        self._latest = {"im": im, "seq": self._frame_n, "sharp": self._last_sharp, "t": t_grab, "zoom": c.zoom}
         self._ft.append(t_grab)
-        if t_grab - self._last_status_ts > 2.0:  # 状态条 2 秒刷一次，别占取景时间
+        ft = self._ft
+        fps = (len(ft) - 1) / (ft[-1] - ft[0]) if len(ft) >= 2 and ft[-1] > ft[0] else 0.0
+        self._extra = {"sharp": self._last_sharp, "fps": fps, "lag_ms": int((time.time() - t_grab) * 1000)}
+        if t_grab - self._last_status_ts > 2.0:
             self._last_status_ts = t_grab
             self._refresh_status()
+        w, h = self._screen_px
+        if w < 16 or h < 16:
+            return
+        try:
+            self._emit(p5.render_live(w, h, snap, im, self._extra))
+        except Exception as e:
+            self.ui(self.say, f"✗ 渲染出错：{type(e).__name__}: {e}")
 
-    def _on_canvas_resize(self, e):
-        self._disp_size = (max(e.width - 4, 200), max(e.height - 4, 160))
+    def _render_static(self):
+        snap = self.snap
+        w, h = self._screen_px
+        if w < 16 or h < 16:
+            return
+        try:
+            if snap.get("mode") == "menu":
+                im = p5.render_menu(w, h, snap)
+            elif snap.get("mode") == "play":
+                im = p5.render_play(w, h, snap, self.play.get("im"))
+            else:
+                im = p5.render_live(w, h, snap, None, self._extra)
+        except Exception as e:
+            self.ui(self.say, f"✗ 渲染出错：{type(e).__name__}: {e}")
+            return
+        self._emit(im)
+
+    def _emit(self, im):
+        if im is None:
+            return
+        self._seq += 1
+        self._latest = {"im": im, "seq": self._seq, "t": time.time(), "zoom": self.zoom}
+        self._last_render = time.time()
 
     def _draw_latest(self):
         """主线程：有新帧才贴（ImageTk.PhotoImage 必须在主线程建）。"""
@@ -392,73 +487,560 @@ class App:
         if lat is None or lat["seq"] == self._shown_seq or Image is None or ImageTk is None:
             return
         self._shown_seq = lat["seq"]
-        im = lat["im"]
         try:
-            self._photo = ImageTk.PhotoImage(im)
+            self._lcd_photo = ImageTk.PhotoImage(lat["im"])
         except Exception:
             return
-        self.canvas.configure(image=self._photo, text="")
-        if lat.get("sharp") is not None and lat["sharp"] != self._drawn_sharp:
-            self._drawn_sharp = lat["sharp"]
-            self.lbl["sharp"].configure(text=f"清晰度 {lat['sharp']}")
-        ft = list(self._ft)
-        fps = (len(ft) - 1) / (ft[-1] - ft[0]) if len(ft) >= 2 and ft[-1] > ft[0] else 0.0
-        lag = (time.time() - lat["t"]) * 1000
-        z = lat.get("zoom", 0)
-        self.lbl["live_info"].configure(
-            text=f"{'全幅' if z == 0 else str(z) + 'x'} · {im.size[0]}x{im.size[1]} · 帧率 {fps:.1f} fps · 延迟 {lag:.0f} ms")
+        self.canvas.itemconfigure(self._lcd_item, image=self._lcd_photo)
 
-    def _zoom_step(self, d):
+    # ================================================================ 状态快照（给 worker 渲染）
+    def _publish_snap(self):
+        pages = []
+        for pg in self.pages:
+            rows = [{"label": r["label"], "value": r.get("value", ""), "help": r.get("help", "")} for r in pg["rows"]]
+            pages.append({"title": pg["title"], "rows": rows})
+        # 正在编辑的行：显示 pending 值
+        if self.menu.get("edit") and self.menu.get("pending") is not None and pages:
+            pi = min(self.menu["page"], len(pages) - 1)
+            rows = pages[pi]["rows"]
+            si = min(max(self.menu.get("sel", 0), 0), max(0, len(rows) - 1))
+            if rows:
+                rows[si]["value"] = str(self.menu["pending"])
+        self.snap = {
+            "mode": self.mode,
+            "status": dict(self.status),
+            "info_level": self.info_level,
+            "grid": self.grid,
+            "lcd_filter": self.lcd_filter,
+            "zoom": self.zoom,
+            "pages": pages,
+            "menu": dict(self.menu),
+            "play": {"name": self.play.get("name", ""), "info": self.play.get("info", 0),
+                     "index": self.play.get("index", 0), "count": len(self.play.get("files", [])),
+                     "exif": self.play.get("exif", {})},
+        }
+        self._dirty = True
+
+    def _touch(self):
+        self._rebuild_pages()
+        self._publish_snap()
+
+    # ================================================================ 菜单模型
+    def _shot_files(self, force=False):
+        files, ts = self._files_cache
+        if not force and time.time() - ts < 2.0:
+            return files
+        out = []
+        for d in (OUTDIR, HOME_OUT):
+            try:
+                for de in os.scandir(d):
+                    if de.is_file() and de.name.lower().endswith((".jpg", ".jpeg")):
+                        try:
+                            out.append((de.stat().st_mtime, de.path))
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        out.sort(reverse=True)
+        files = [p for _, p in out[:300]]
+        self._files_cache = (files, time.time())
+        return files
+
+    def _rebuild_pages(self):
+        st = self.status or {}
+        pages = []
+
+        # ---- 拍摄 ----
+        rows = []
+        for key, label, hlp in (
+                ("aperture", "光圈", "实时取景里转盘也能改"),
+                ("shutterspeed", "快门速度", "实时取景里主转盘也能改"),
+                ("iso", "ISO 感光度", "太亮先降 ISO，别先加快门"),
+                ("exposurecompensation", "曝光补偿", "Av/Tv/P 下生效"),
+                ("imageformat", "画质", "L / M / S / RAW；RAW 只认 JPEG 的后期会跳过"),
+                ("autoexposuremode", "拍摄模式", "改快门要先到 Manual")):
+            choices = list(st.get("choices_" + key) or [])
+            rows.append({"label": label, "value": str(st.get(key, "–") or "–") or "–", "choices": choices,
+                         "key": key, "kind": "choice", "help": hlp})
+        pages.append({"title": "拍摄", "rows": rows})
+
+        # ---- 回放 ----
+        files = self._shot_files()
+        pages.append({"title": "回放", "rows": [
+            {"label": "浏览照片", "value": f"{len(files)} 张", "kind": "action", "act": self.enter_play,
+             "help": "SET 进入回放；转盘翻页；放大键 5x/10x"},
+            {"label": "删除最近一张", "value": os.path.basename(files[0]) if files else "",
+             "kind": "action", "act": self.delete_latest, "help": "删掉最新一张照片（会先问一句）"},
+            {"label": "照片目录", "value": os.path.basename(HOME_OUT), "kind": "info", "help": HOME_OUT},
+        ]})
+
+        # ---- 风鸟 ----
+        acts = [
+            ("画质优先测光", self.auto_quality, "先拨最锐光圈、压最低 ISO，再调快门"),
+            ("普通测光", self.auto_plain, "试拍 → 中位亮度 → 调快门，最多 5 轮"),
+            ("连拍", self.shoot_burst, "拍几张、间隔几秒都问你"),
+            ("BULB 长曝光", self.bulb, "先释放相机，再开终端窗口跑"),
+            ("延时摄影", self.timelapse, "先释放相机；间隔太小会来不及回传"),
+            ("对焦辅助", self.focus_assist, "放大 + 清晰度读数，终端里看"),
+            ("构图评分", self.compose, "三分线 / 地平线 / 曝光的粗评"),
+            ("保存预览", self.save_preview, "把当前取景存成 JPEG"),
+            ("曝光分析", self.analyze, "选一张照片，看直方图 / 中位亮度"),
+            ("出片（视频/GIF）", self.make_video, "选帧目录 → mp4 或 gif"),
+            ("堆栈", self.stack, "trails 星轨 / stars 降噪 / deflicker 去闪"),
+            ("套用预设", self.pick_preset, "bird 鸟 / moon 月 / stars 星空 / snow 雪 / portrait 人像 / traffic 车流"),
+            ("诊断", self.doctor, "环境 / gphoto2 / USB / 抢占进程 四层报"),
+            ("真机冒烟", self.smoke, "先释放相机，跑 live_smoke.py"),
+            ("网页控制台", self.open_web, "开终端占相机：127.0.0.1:8001 + 二维码"),
+            ("终端菜单", self.open_menu, "原来的全功能终端菜单"),
+            ("重连相机", self.reconnect, "相机没连上时点这里"),
+        ]
+        pages.append({"title": "风鸟", "rows": [{"label": l, "value": "", "kind": "action", "act": a, "help": h}
+                                              for l, a, h in acts]})
+
+        # ---- 设置 ----
+        def mk(label, cur, setter, choices, hlp):
+            return {"label": label, "value": str(cur), "choices": list(choices), "set": setter,
+                    "kind": "choice", "help": hlp}
+
+        pages.append({"title": "设置", "rows": [
+            mk("取景信息", p5.INFO_LABELS[self.info_level],
+               lambda v: setattr(self, "info_level", p5.INFO_LABELS.index(v)),
+               p5.INFO_LABELS, "INFO. 键也能切：全显 / 精简 / 关"),
+            mk("网格线", "开" if self.grid else "关",
+               lambda v: setattr(self, "grid", v == "开"), ["开", "关"], "3×3 三分线（全显时画）"),
+            mk("LCD 质感", "开" if self.lcd_filter else "关",
+               lambda v: setattr(self, "lcd_filter", v == "开"), ["开", "关"],
+               "略暖 + 略降对比 + 轻暗角；关掉就是原画面"),
+            mk("面板", "机背" if self.chrome else "仅液晶",
+               lambda v: self._set_chrome(v == "机背"), ["机背", "仅液晶"], "仅液晶 = 当监视器用（F9）"),
+            mk("全屏", "开" if self._is_fs() else "关",
+               lambda v: self._set_fullscreen(v == "开"), ["开", "关"], "F11 切换；Esc 退出"),
+            {"label": "查看日志", "value": "", "kind": "action", "act": self.show_log, "help": "命令输出 / 报错"},
+            {"label": "关于", "value": "5D2 机背仿真", "kind": "info",
+             "help": "风鸟摄影助手 · 机背按键都能用；MENU 返回实时取景"},
+        ]})
+        self.pages = pages
+        if not pages:
+            return
+        self.menu["page"] = min(max(self.menu.get("page", 0), 0), len(pages) - 1)
+        nrows = len(pages[self.menu["page"]]["rows"])
+        self.menu["sel"] = min(max(self.menu.get("sel", 0), 0), max(0, nrows - 1))
+        self._dirty = True
+
+    def _cur_row(self):
+        if not self.pages:
+            return None
+        pi = min(max(self.menu.get("page", 0), 0), len(self.pages) - 1)
+        rows = self.pages[pi]["rows"]
+        if not rows:
+            return None
+        return rows[min(max(self.menu.get("sel", 0), 0), len(rows) - 1)]
+
+    def _menu_move(self, d):
+        if not self.pages:
+            return
+        rows = self.pages[self.menu["page"]]["rows"]
+        if not rows:
+            return
+        self.menu["sel"] = (self.menu["sel"] + d) % len(rows)
+        vis = p5.MENU_VISIBLE
+        sc = self.menu.get("scroll", 0)
+        if self.menu["sel"] < sc:
+            self.menu["scroll"] = self.menu["sel"]
+        elif self.menu["sel"] >= sc + vis:
+            self.menu["scroll"] = self.menu["sel"] - vis + 1
+        self.menu["edit"] = False
+        self.menu["pending"] = None
+        self._touch()
+
+    def _menu_page(self, d):
+        if len(self.pages) < 2:
+            return
+        self.menu["page"] = (self.menu["page"] + d) % len(self.pages)
+        self.menu["sel"] = 0
+        self.menu["scroll"] = 0
+        self.menu["edit"] = False
+        self.menu["pending"] = None
+        self._touch()
+
+    def _edit_start(self):
+        row = self._cur_row()
+        if row is None:
+            return
+        if row["kind"] == "info":
+            self.say(f"ℹ {row['label']}：{row.get('help', '')}")
+            return
+        if row["kind"] == "action":
+            act = row.get("act")
+            if act:
+                try:
+                    act()
+                except Exception as e:
+                    self.say(f"✗ {row['label']}：{e}")
+            return
+        choices = row.get("choices") or []
+        if not choices:
+            self.say(f"✗「{row['label']}」没有可选值（相机没连，或这机型的 PTP 不给选单）")
+            return
+        self.menu["edit"] = True
+        cur = str(row.get("value", ""))
+        self.menu["pending"] = cur if cur in choices else choices[0]
+        self._publish_snap()
+        self._dirty = True
+
+    def _edit_step(self, d):
+        row = self._cur_row()
+        if row is None:
+            return
+        choices = row.get("choices") or []
+        if not choices:
+            return
+        cur = self.menu.get("pending")
+        if cur is None:
+            cur = row.get("value")
+        i = choices.index(cur) if cur in choices else 0
+        self.menu["pending"] = choices[(i + d) % len(choices)]
+        self._publish_snap()
+        self._dirty = True
+
+    def _edit_commit(self):
+        row = self._cur_row()
+        if row is None:
+            return
+        val = self.menu.get("pending")
+        self.menu["edit"] = False
+        self.menu["pending"] = None
+        if row.get("key") and val is not None:
+            self.status[row["key"]] = str(val)      # 乐观显示，真实值回来会覆盖
+            self._enqueue("setp", name=row["key"], value=val)
+        elif row.get("set") and val is not None:
+            try:
+                row["set"](val)
+            except Exception as e:
+                self.say(f"✗ {row['label']}：{e}")
+            if row["label"] == "面板":
+                self._apply_layout()
+        self._touch()
+
+    def _apply_setp(self, name, value):
+        """worker 线程：改相机参数（Console.set_param 里有白名单）。"""
+        c = self.console
+        if c is None:
+            self.ui(self.say, "✗ 相机未连接，改不了参数")
+            return
+        try:
+            now = c.set_param(name, value)
+            self.ui(self.say, f"✓ {name} = {now}")
+        except Exception as e:
+            self.ui(self.say, f"✗ {name} = {value} 失败：{e}")
+        self._refresh_status()
+
+    def _nudge_param(self, name, d):
+        """实时取景里转盘/主转盘：直接 ±1 档。"""
+        if self.console is None:
+            self.say("✗ 相机未连接")
+            return
+        choices = self.status.get("choices_" + name) or []
+        cur = str(self.status.get(name, ""))
+        if not choices or cur not in choices:
+            self.say(f"✗ {name} 没有可选值")
+            return
+        i = choices.index(cur)
+        nxt = choices[(i + d) % len(choices)]
+        if nxt == cur:
+            return
+        self.status[name] = nxt
+        self._enqueue("setp", name=name, value=nxt)
+        self._publish_snap()
+        self._dirty = True
+
+    # ================================================================ 按键动作
+    def _press_action(self, reg):
+        if reg == "menu":
+            self.toggle_menu()
+        elif reg == "info":
+            self.cycle_info()
+        elif reg == "play":
+            self.toggle_play()
+        elif reg == "del":
+            self.delete_current()
+        elif reg == "zoom":
+            self.cycle_zoom()
+        elif reg == "shutter":
+            self.shoot()
+        elif reg == "set":
+            if self.mode == "menu":
+                if self.menu.get("edit"):
+                    self._edit_commit()
+                else:
+                    self._edit_start()
+            elif self.mode == "play":
+                self.cycle_info()
+        elif reg == "ring+":
+            self._rotate(1)
+        elif reg == "ring-":
+            self._rotate(-1)
+        elif reg == "dial+":
+            self._dial(1)
+        elif reg == "dial-":
+            self._dial(-1)
+
+    def _rotate(self, d):
+        if self.mode == "menu":
+            if self.menu.get("edit"):
+                self._edit_step(d)
+            else:
+                self._menu_move(d)
+        elif self.mode == "live":
+            self._nudge_param("aperture", d)
+        elif self.mode == "play":
+            self._play_step(d)
+
+    def _dial(self, d):
+        if self.mode == "menu":
+            if self.menu.get("edit"):
+                self._edit_step(d)
+            else:
+                self._menu_page(d)
+        elif self.mode == "live":
+            self._nudge_param("shutterspeed", d)
+        elif self.mode == "play":
+            self._play_step(d)
+
+    # ---------------- 顶栏/模式切换 ----------------
+    def toggle_menu(self):
+        if self.mode == "menu":
+            self.menu["edit"] = False
+            self.menu["pending"] = None
+            self.mode = "live"
+        else:
+            self.mode = "menu"
+            self._rebuild_pages()
+        self._publish_snap()
+
+    def cycle_info(self):
+        if self.mode == "menu":
+            return
+        if self.mode == "play":
+            self.play["info"] = (self.play.get("info", 0) + 1) % 2
+        else:
+            self.info_level = (self.info_level + 1) % 3
+        self._publish_snap()
+
+    def cycle_zoom(self, d=1):
         lv = list(ZOOM_LEVELS)
         i = lv.index(self.zoom) if self.zoom in lv else 0
-        self.set_zoom(lv[min(max(i + d, 0), len(lv) - 1)])
+        # 默认顺序 0 → 5 → 10；d=-1 反向（10 → 5 → 0）
+        self.set_zoom(lv[(i + d) % len(lv)])
 
-    def _set_fullscreen(self, on):
-        try:
-            self.root.attributes("-fullscreen", bool(on))
-        except Exception:
-            pass
+    def set_zoom(self, lvl):
+        lvl = int(lvl)
+        if lvl not in ZOOM_LEVELS:
+            return
+        self.zoom = lvl
+        if self.mode != "play":
+            c = self.console
+            if c is None:
+                self.say("✗ 相机未连接")
+            else:
+                def go():
+                    c.set_zoom(lvl)
+                self._enqueue("call", fn=go)
+        self.say(f"放大 → {'全幅' if lvl == 0 else str(lvl) + 'x'}")
+        self._publish_snap()
 
-    def _toggle_fullscreen(self):
-        try:
-            self._set_fullscreen(not bool(self.root.attributes("-fullscreen")))
-        except Exception:
-            pass
+    # ---------------- 回放 ----------------
+    def enter_play(self):
+        files = self._shot_files(force=True)
+        if not files:
+            self.say("没有可回放的照片")
+            return
+        self.mode = "play"
+        self.play["files"] = files
+        self.play["index"] = 0
+        self._play_load(0)
 
-    def _toggle_panel(self):
-        if self.right_panel.winfo_ismapped():
-            self.right_panel.pack_forget()
+    def toggle_play(self):
+        if self.mode == "play":
+            self.mode = "live"
+            self._publish_snap()
         else:
-            self.right_panel.pack(side="right", fill="y", padx=(0, 10), pady=8)
+            self.enter_play()
 
-    def _run_cli(self, args, timeout=600):
-        t0 = time.time()
+    def _play_step(self, d):
+        files = self.play.get("files") or []
+        if not files:
+            return
+        self._play_load((self.play.get("index", 0) + d) % len(files))
+
+    def _play_load(self, i):
+        files = self.play.get("files") or self._shot_files(force=True)
+        if not files:
+            self.say("没有可回放的照片")
+            return
+        idx = int(i) % len(files)
+        path = files[idx]
+        im, exif = None, {}
         try:
-            p = subprocess.run(FN + args, capture_output=True, text=True, timeout=timeout)
-            out = (p.stdout or "") + (p.stderr or "")
-            rc = p.returncode
+            with Image.open(path) as im0:
+                try:
+                    im0.draft("RGB", (1600, 1100))      # 大 JPEG 先缩解，快
+                except Exception:
+                    pass
+                im = im0.convert("RGB")
+                im.thumbnail((1600, 1200), p5.BILINEAR)
+                exif = self._exif_summary(im0.getexif())
         except Exception as e:
-            rc, out = 1, str(e)
-        block = f"$ fengniao {' '.join(args)}  ({time.time() - t0:.1f}s)\n{out.strip()}"
-        self.ui(self.say, block + ("\n✗ 失败" if rc else ""))
+            self.say(f"✗ 读图失败：{os.path.basename(path)}：{e}")
+        self.play.update({"files": files, "index": idx, "im": im, "name": os.path.basename(path), "exif": exif})
+        self.say(f"回放 {idx + 1}/{len(files)}：{os.path.basename(path)}")
+        self._publish_snap()
 
-    # ---------------- 按钮动作（主线程） ----------------
+    @staticmethod
+    def _exif_summary(ex) -> dict:
+        out = {}
+        if not ex:
+            return out
+        try:
+            ifd = ex.get_ifd(0x8769) or {}
+        except Exception:
+            ifd = {}
+
+        def pick(*tags):
+            for t in tags:
+                v = ifd.get(t, ex.get(t))
+                if v not in (None, "", 0):
+                    return v
+            return None
+
+        et, fn, iso = pick(33434), pick(33437), pick(34855)
+        dt, model = pick(36867, 306), (ex.get(272) or ex.get(271) or "")
+        if et:
+            out["shutter"] = p5.fmt_shutter(et)
+        if fn:
+            try:
+                out["aperture"] = f"F{float(fn):g}"
+            except Exception:
+                pass
+        if iso:
+            try:
+                iso = iso if isinstance(iso, (int, float)) else iso[0]
+                out["iso"] = f"ISO {int(iso)}"
+            except Exception:
+                pass
+        if model:
+            out["model"] = str(model).strip()
+        if dt:
+            s = str(dt).replace(":", "-", 2)
+            out["date"] = s[:16]
+        return out
+
+    def delete_current(self):
+        if self.mode != "play":
+            self.say("删除要在回放里按（先按 ▶ 回放）")
+            return
+        files = self.play.get("files") or []
+        if not files:
+            return
+        path = files[self.play.get("index", 0) % len(files)]
+        if not messagebox.askyesno("删除", f"删除这张照片？\n{os.path.basename(path)}", parent=self.root):
+            return
+        try:
+            os.remove(path)
+            self.say(f"✓ 已删除 {os.path.basename(path)}")
+            self._files_cache = ([], 0.0)
+        except Exception as e:
+            self.say(f"✗ 删除失败：{e}")
+        files = self._shot_files(force=True)
+        if not files:
+            self.mode = "live"
+            self._publish_snap()
+            return
+        self.play["files"] = files
+        self._play_load(min(self.play.get("index", 0), len(files) - 1))
+
+    def delete_latest(self):
+        files = self._shot_files(force=True)
+        if not files:
+            self.say("没有可删的照片")
+            return
+        p = files[0]
+        if not messagebox.askyesno("删除", f"删掉最新一张？\n{os.path.basename(p)}", parent=self.root):
+            return
+        try:
+            os.remove(p)
+            self.say(f"✓ 已删除 {os.path.basename(p)}")
+            self._files_cache = ([], 0.0)
+        except Exception as e:
+            self.say(f"✗ 删除失败：{e}")
+        self._touch()
+
+    # ---------------- 画布事件 ----------------
+    def _region(self, x, y):
+        if not self.chrome or self._s <= 0:
+            return None
+        return p5.hit_test((x - self._ox) / self._s, (y - self._oy) / self._s)
+
+    def _on_press(self, e):
+        reg = self._region(e.x, e.y)
+        if not reg:
+            return
+        self._press = reg
+        self._draw_press(reg, True)
+
+    def _on_release(self, e):
+        reg = self._press
+        if not reg:
+            return
+        self._press = None
+        self._draw_press(reg, False)
+        if self._region(e.x, e.y) == reg:
+            self._press_action(reg)
+
+    def _on_motion(self, e):
+        reg = self._region(e.x, e.y)
+        cur = "hand2" if reg else ""
+        try:
+            if str(self.canvas.cget("cursor")) != cur:
+                self.canvas.configure(cursor=cur)
+        except Exception:
+            pass
+
+    def _on_wheel(self, e):
+        d = -1 if getattr(e, "delta", 0) > 0 else 1
+        self._rotate(d)
+
+    def _draw_press(self, reg, on):
+        self.canvas.delete("press")
+        if not (on and self.chrome):
+            return
+        s, ox, oy = self._s, self._ox, self._oy
+        if reg in p5.ROUND:
+            cx, cy, r = p5.ROUND[reg]
+            self.canvas.create_oval(ox + (cx - r) * s, oy + (cy - r) * s, ox + (cx + r) * s, oy + (cy + r) * s,
+                                    fill="#000000", stipple="gray50", outline="", tags="press")
+        elif reg.startswith("ring"):
+            cx, cy, ro, ri = p5.QCD
+            box = [ox + (cx - ro) * s, oy + (cy - ro) * s, ox + (cx + ro) * s, oy + (cy + ro) * s]
+            start = 270 if reg == "ring+" else 90
+            self.canvas.create_arc(*box, start=start, extent=180, style="arc", outline="#000000",
+                                   width=max(4, int((ro - ri) * s * 0.86)), tags="press")
+        elif reg.startswith("dial"):
+            x, y, w, h = p5.MAIN_DIAL
+            x0 = x + (w / 2.0 if reg == "dial+" else 0.0)
+            cw = w / 2.0
+            self.canvas.create_rectangle(ox + x0 * s, oy + y * s, ox + (x0 + cw) * s, oy + (y + h) * s,
+                                         fill="#000000", stipple="gray50", outline="", tags="press")
+
+    # ================================================================ 快门 / 摄影动作
     def _need_session(self) -> bool:
         if self.console is None:
-            self.say("✗ 相机会话没连上：等几秒或点「重连相机」（别被别的程序占着相机）")
+            self.say("✗ 相机会话没连上：等几秒，或 MENU → 风鸟 → 重连相机（别被别的程序占着相机）")
             return False
         return True
 
-    def set_zoom(self, lvl):
-        if not self._need_session():
-            return
-        c = self.console
-        self.zoom = lvl
-
-        def go():
-            c.set_zoom(lvl)
-            self.ui(self.say, f"放大 → {'全幅' if lvl == 0 else str(lvl) + 'x'}")
-        self._enqueue("call", fn=go)
+    def reconnect(self):
+        self._enqueue("reopen")
 
     def shoot(self):
         if not self._need_session():
@@ -475,6 +1057,7 @@ class App:
                         raise
                     time.sleep(0.8)
             self.ui(self.say, f"✓ 已拍：{p}")
+            self._files_cache = ([], 0.0)
             self._refresh_status()
         self._enqueue("call", fn=go)
 
@@ -493,6 +1076,7 @@ class App:
                 self.ui(self.say, f"✓ 第 {i + 1}/{n} 张：{p}")
                 if i + 1 < n:
                     time.sleep(iv)
+            self._files_cache = ([], 0.0)
             self._refresh_status()
         self._enqueue("call", fn=go)
 
@@ -529,6 +1113,7 @@ class App:
                                              keep_dir=os.path.join(HOME_OUT, "auto"), quality=quality,
                                              max_iso=800)
             self.ui(self.say, f"测光完成，成片：{r.get('file')}")
+            self._files_cache = ([], 0.0)
             self._refresh_status()
         self._enqueue("call", fn=go)
 
@@ -538,7 +1123,7 @@ class App:
         c = self.console
 
         def go():
-            data = c.preview_bytes()  # 内部已拿锁
+            data = c.preview_bytes()                 # 内部已拿锁
             p = os.path.join(self.tmpdir, "compose.jpg")
             with open(p, "wb") as fh:
                 fh.write(data)
@@ -546,27 +1131,16 @@ class App:
             self.ui(self.say, compose_mod.format_report(r))
         self._enqueue("call", fn=go)
 
-    def apply_params(self):
+    def pick_preset(self):
         if not self._need_session():
             return
-        c = self.console
-        pairs = [(n, v.get().strip()) for n, (cb, v) in self.vars.items() if v.get().strip()]
-
-        def go():
-            for name, val in pairs:
-                try:
-                    now = c.set_param(name, val)
-                    self.ui(self.say, f"✓ {name} = {now}")
-                except Exception as e:
-                    self.ui(self.say, f"✗ {name} = {val} 失败：{e}")
-            self._refresh_status()
-        self._enqueue("call", fn=go)
-
-    def apply_preset(self):
-        if not self._need_session():
-            return
-        name = self.preset_var.get().strip()
+        name = simpledialog.askstring("套用预设", "预设名：" + " / ".join(PRESET_NAMES),
+                                      initialvalue="bird", parent=self.root)
         if not name:
+            return
+        name = name.strip()
+        if name not in PRESET_NAMES:
+            self.say(f"✗ 没有这个预设：{name}（可选 {' / '.join(PRESET_NAMES)}）")
             return
         c = self.console
         cam = SessionCamera(c.s)
@@ -588,10 +1162,11 @@ class App:
         c = self.console
         os.makedirs(HOME_OUT, exist_ok=True)
         out = os.path.join(HOME_OUT, "preview_" + time.strftime("%Y%m%d_%H%M%S") + ".jpg")
+        zoom = self.zoom
 
         def go():
             with c.lock:
-                c.s.preview(out, zoom=self.zoom)
+                c.s.preview(out, zoom=zoom)
             self.ui(self.say, f"✓ 存好了：{out}")
         self._enqueue("call", fn=go)
 
@@ -628,6 +1203,10 @@ class App:
     def _terminal_job(self, args, what):
         script = " ".join("'%s'" % a.replace("'", "'\\''") for a in FN + args)
         self._enqueue("release", then=(script, what))
+        # 终端会独占相机，回实时取景等用户手动重连
+        if self.mode != "live":
+            self.mode = "live"
+            self._publish_snap()
 
     def bulb(self):
         s = simpledialog.askstring("BULB", "曝光秒数（如 30、2.5）：", parent=self.root)
@@ -680,12 +1259,25 @@ class App:
         except Exception as e:
             self.say(f"✗ 开终端失败：{e}")
 
-    # ---------------- 主循环 ----------------
+    # ---------------- 全屏 ----------------
+    def _is_fs(self) -> bool:
+        try:
+            return bool(self.root.attributes("-fullscreen"))
+        except Exception:
+            return False
+
+    def _set_fullscreen(self, on):
+        try:
+            self.root.attributes("-fullscreen", bool(on))
+        except Exception:
+            pass
+
+    # ================================================================ 主循环
     def _pump(self):
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._closing:
             return
-        for _ in range(50):  # 每轮最多处理 50 个 UI 回调，别把主循环堵死
+        for _ in range(50):
             try:
                 fn, a = self._ui_q.get_nowait()
             except queue.Empty:
@@ -764,19 +1356,28 @@ def main():
             secs = 8.0
 
         def shoot_test():
-            app.shoot()
+            app._press_action("shutter")
+
+        def menu_probe():
+            app.toggle_menu()
+            app._rotate(1)
+            app._press_action("set")
+            app._rotate(1)
+            app._press_action("set")
+            app.toggle_menu()
 
         def done():
-            ok = app._frame_n > 0
-            print("GUI_SMOKE", "OK" if ok else "NO_LIVE_FRAMES", "frames=", app._frame_n,
+            ok = app._seq
+            print("GUI_SMOKE", "OK" if ok > 0 else "NO_FRAMES", "frames=", app._seq,
                   "shown=", app._shown_seq, "ticks=", getattr(app, "_ticks", 0),
-                  "qlen=", app._ui_q.qsize(), "latest=", bool(app._latest),
-                  "sharp=", app.lbl["sharp"].cget("text"), "info=", app.lbl["live_info"].cget("text"),
-                  "model=", app.lbl["model"].cget("text"))
-            print("LOG_TAIL:", app.log.get("end-5l", "end").strip()[-400:])
+                  "mode=", app.mode, "screen=", app._screen_px, "chrome=", app.chrome,
+                  "latest=", bool(app._latest), "model=", app.status.get("cameramodel", ""),
+                  "info=", app.info_level, "filter=", app.lcd_filter)
+            print("LOG_TAIL:", "\n".join(list(app._log_lines)[-6:])[-500:])
             sys.stdout.flush()
             app.on_close()
-        root.after(3000, shoot_test)
+        root.after(int(secs * 300), shoot_test)
+        root.after(int(secs * 500), menu_probe)
         root.after(int(secs * 1000), done)
     try:
         root.mainloop()

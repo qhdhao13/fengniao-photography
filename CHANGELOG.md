@@ -1,5 +1,24 @@
 # Changelog
 
+## 未发布 — 图形界面重做成 5D2 机背仿真（2026-12-31）
+
+- 新增 `fengniao/panel5d2.py`（纯 PIL 渲染，不依赖 Tk）：1120x780 机背底图（液晶黑框 / 机背按键 /
+  快捷转盘+SET / 主转盘 / 快门 / 印字）、取景叠层（画质徽标·电量·剩余张数·模式·快门·光圈·ISO·曝光刻度·AF 框·3×3 网格）、
+  5D2 风格菜单（拍摄 / 回放 / 风鸟 / 设置 四页签，6 行滚动）、回放界面（照片 + EXIF 信息条 + 5x/10x 裁切放大）、
+  `hit_test()` 点击命中；`lcd_grade()` 轻度 5D2 LCD 质感（略暖 + 对比 0.97 + 饱和 0.95 + 轻暗角，可关）
+  - 坑：`lcd_grade` 首次调用会现算 numpy 暗角蒙版（~100ms）→ `_vignette` 按尺寸 lru_cache；
+    Pillow 11 的 `Image.BILINEAR/LANCZOS` 在类型检查里没有 → 统一走 `_RES = getattr(Image,"Resampling",Image)`
+- `fengniao/gui.py` 重写 UI 层为「机背」：整窗机背缩放 + 液晶区贴每帧渲染；按键都能用——
+  MENU 菜单 / INFO. 叠层三档 / ▶ 回放 / 🗑 删除（先确认）/ 🔍 5x·10x / SET 确认·编辑 / 转盘（菜单移动·实时光圈·回放翻页）/
+  主转盘（实时快门·菜单翻页签）/ 快门（空格同）；快捷键 M I P 回车 方向键 保留 空格 F9 F11 Esc +/-/0
+  - 风鸟独有功能（测光/连拍/BULB/延时/对焦辅助/构图/堆栈/出片/预设/诊断/冒烟/网页/终端菜单/重连）在 MENU→风鸟 页；
+    日志改成 MENU→设置→查看日志 的独立窗口；相机参数改值走新 worker 任务 `setp`（Console.set_param 白名单）
+  - 不抓帧的界面（菜单/回放/未连相机）由 worker 的 `_render_static()` 按脏标记重画，不进 PTP；实时取景仍 ~16fps 管线
+  - 读状态 2 秒一次照旧；回放读 JPEG 用 `draft("RGB",(1600,1100))` 缩解 + getexif 摘要
+- 测试 74 → 97：新增 `tests/test_panel5d2.py` 23 例（布局/命中/机背渲染/LCD 质感/取景各档叠层/菜单/回放/格式化）；
+  另用假 Session+Console 跑过 Tk 状态机（转盘改光圈、SET 编辑、翻页签、回放读真图、F9 仅液晶）
+- 未真机验证：相机没接（doctor 看不到佳能设备），只做了离线 + 假相机会话验证
+
 ## 未发布 — 改名「风鸟摄影助手」（2026-12-30）
 
 - 桌面 app：风鸟摄影.app → 风鸟摄影助手.app（CFBundleName/DisplayName、窗口标题、启动器 alert 同步改名）

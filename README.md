@@ -145,13 +145,28 @@ fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips �
 scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影助手.app（Tkinter 图形界面）
 ```
 
-双击 `风鸟摄影助手.app` 开一个真正的窗口（不是终端菜单）：
-- 左边实时取景（常驻 python-gphoto2 会话，内存取帧不落盘，实测 ~16fps，显示「帧率/延迟」），下方 全幅 / 5x / 10x 放大 + 清晰度读数
-- 快捷键：空格 拍 · +/- 缩放 · 0 全幅 · F11 全屏 · F9 隐藏右面板 · Esc 退全屏
-- 右边按钮：拍一张 / 连拍 / 构图评分 / 画质优先测光 / 普通测光 / 光圈·ISO·快门下拉 + 应用 / 预设 / 存预览 / 曝光分析 / 出片 / 堆栈 / 诊断
-- 顶部状态条：型号、模式、光圈、ISO、快门、电量、镜头；底部日志
-- BULB / 延时 / 对焦辅助 / 真机冒烟 / 网页控制台 / 终端菜单：这些要独占相机的会先释放 GUI 会话再开终端窗口跑，跑完点「重连相机」
-- 也可以直接 `python3 fengniao/gui.py` 启动；`FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py` 是自检模式（跑 8 秒退出并打印取景帧数）
+窗口就是一台 **EOS 5D Mark II 的机背**（按记忆+网上资料做的近似版，不是照真机照片描的）：
+左边 4:3 液晶屏（3:2 取景帧上下带黑边），右边机背按键和转盘，全能点：
+
+| 机背按键 | 干什么 |
+|---|---|
+| MENU | 菜单：拍摄 / 回放 / 风鸟 / 设置 四个页签（转盘移动，SET 进入/确认，主转盘翻页签） |
+| INFO. | 取景叠层：全显 → 精简 → 关（回放里是信息条开关） |
+| ▶ | 回放最近的照片（转盘翻页、放大键 5x/10x、垃圾桶删当前、再按回实时取景） |
+| 🗑 | 删除（会先问一句） |
+| 🔍 | 放大：全幅 → 5x → 10x |
+| SET | 确认 / 进入编辑 / 执行动作项 |
+| 转盘 | 菜单移动、编辑改值；实时取景改光圈；回放翻页 |
+| 主转盘 | 实时取景改快门；菜单翻页签 |
+| 快门 | 拍一张（空格键同） |
+
+- 屏幕叠层（5D2 味）：左上 画质徽标 + 电量 + 剩余张数，底部 模式/快门/光圈/ISO + 曝光刻度 + 清晰度/帧率小字，
+  中间 AF 对焦框，可选 3×3 网格；`设置 → LCD 质感` 给取景帧加一层很轻的 5D2 LCD 质感（略暖+略降对比+轻暗角），可关
+- 风鸟自己的功能都在 `MENU → 风鸟` 页：画质优先/普通测光、连拍、BULB、延时、对焦辅助、构图评分、存预览、
+  曝光分析、出片、堆栈、预设、诊断、真机冒烟、网页控制台、终端菜单、重连相机（要独占相机的会先释放 GUI 会话再开终端窗口）
+- 快捷键：空格 拍 · +/- 缩放 · 0 全幅 · F11 全屏 · F9 机背/仅液晶 · M 菜单 · I 显示 · P 回放 · 回车 SET · 方向键 转盘 · Esc 退全屏
+- 也可以直接 `python3 fengniao/gui.py` 启动；`FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py` 是自检模式（跑 8 秒退出并打印帧数/模式）
+- 代码分工：`fengniao/panel5d2.py` 纯 PIL 渲染（机背底图 / 取景叠层 / 菜单 / 回放 / 点击命中），`fengniao/gui.py` 管事件、状态机、相机会话；有离线测试 `tests/test_panel5d2.py`
 
 实现要点（踩过的坑）：app 里的 launcher 强制 arm64（LaunchServices 默认用 Rosetta 起，arm64 的 numpy 轮子 dlopen 会挂）；numpy/PIL/gphoto2 三个包拷进 app 的 `Contents/Resources/py/pydeps`（LaunchServices 进程读不了 `~/Library/Python`，那边软链外置卷被 TCC 拦）；启动日志在 `~/Library/Logs/fengniao-app.log`。终端菜单 `scripts/fengniao_menu.sh` 也打进 `Resources/menu.sh` 当兜底。
 
