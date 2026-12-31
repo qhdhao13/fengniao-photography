@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""风鸟摄影助手 · 5D2 机背仿真图形界面（Tkinter + 常驻 python-gphoto2 会话）。
+"""风鸟摄影智能体 · 5D2 机背仿真图形界面（Tkinter + 常驻 python-gphoto2 会话）。
 
 窗口就是一台 EOS 5D Mark II 的机背：左边 4:3 液晶屏，右边机背按键。按键都能用：
 
@@ -136,7 +136,7 @@ class SessionCamera:
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("风鸟摄影助手 · EOS 5D Mark II")
+        root.title("风鸟摄影智能体 · EOS 5D Mark II")
         try:
             sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         except Exception:
@@ -1352,7 +1352,7 @@ class App:
              "help": "5D2 常回 2000-01-01（EXIF/回放日期会不对）；SET 对到电脑时间"},
             {"label": "查看日志", "value": "", "kind": "action", "act": self.show_log, "help": "命令输出 / 报错"},
             {"label": "关于", "value": "5D2 机背仿真", "kind": "info",
-             "help": "风鸟摄影助手 · 机背按键都能用；MENU 返回实时取景"},
+             "help": "风鸟摄影智能体 · 机背按键都能用；MENU 返回实时取景"},
         ]})
         self.pages = pages
         if not pages:

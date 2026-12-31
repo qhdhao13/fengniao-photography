@@ -142,7 +142,7 @@ fengniao set imageformat "RAW + L"     # 拍 CR2 + JPG：管线用 JPG（sips �
 ## 桌面 App（macOS 图形界面）
 
 ```bash
-scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影助手.app（Tkinter 图形界面）
+scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影智能体.app（Tkinter 图形界面）
 ```
 
 窗口就是一台 **EOS 5D Mark II 的机背**（按记忆+网上资料做的近似版，不是照真机照片描的）：

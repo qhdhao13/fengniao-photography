@@ -1,5 +1,5 @@
 #!/bin/bash
-# 风鸟摄影 · 全功能菜单（除录像）。由 scripts/make_app.sh 打包进 风鸟摄影助手.app。
+# 风鸟摄影 · 全功能菜单（除录像）。由 scripts/make_app.sh 打包进 风鸟摄影智能体.app。
 cd "$HOME" || exit 1
 PY=/usr/bin/python3
 PROJ="$HOME/projects/fengniao-photography"

@@ -595,7 +595,7 @@ def _post_json(url: str, payload: dict, headers=None, timeout: float = 20.0) -> 
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-_SYSTEM = """你是「风鸟摄影助手」里的相机助手（用户在电脑上遥控一台 Canon EOS 5D Mark II）。
+_SYSTEM = """你是「风鸟摄影智能体」里的相机助手（用户在电脑上遥控一台 Canon EOS 5D Mark II）。
 把用户这句话理解成下面 9 个意图之一，只输出 JSON，不要其它文字：
 intent: "brighter"=嫌暗要更亮 | "darker"=嫌亮/过曝 | "blur"=嫌糊/抖/没对上焦 | "retake"=重拍一张 |
         "shoot"=让拍一张 | "satisfied"=满意/就这样 | "help"=问能干什么 |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""风鸟摄影助手 · 5D2 机背仿真渲染层（纯 PIL，不依赖 Tk）。
+"""风鸟摄影智能体 · 5D2 机背仿真渲染层（纯 PIL，不依赖 Tk）。
 
 gui.py 只管事件和相机会话；"长什么样"全在这里：
 
@@ -225,7 +225,7 @@ def render_chrome() -> Image.Image:
 
     # 机身印字
     d.text((60, 690), "EOS 5D Mark II", font=font("din", 28), fill="#c6cbd1", anchor="lm")
-    d.text((60, 728), "风鸟摄影助手 · 机背仿真", font=font("cjk", 15), fill="#6b7178", anchor="lm")
+    d.text((60, 728), "风鸟摄影智能体 · 机背仿真", font=font("cjk", 15), fill="#6b7178", anchor="lm")
     hint = ("空格 快门 · INFO 显示 · 转盘 −/+ · SET 确认\n"
             "F9 仅液晶 · F11 全屏 · +/− 放大")
     d.multiline_text((W - 26, H - 46), hint, font=font("cjk", 13), fill="#5c6268", anchor="rd", align="right",
