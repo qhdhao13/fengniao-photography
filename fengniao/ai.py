@@ -312,6 +312,8 @@ def llm_brain_name(cfg: dict) -> str:
         return (a["name"] + " · 规则") if a else "规则匹配（没找到大模型）"
     disp = {"ollama": "本地", "deepseek": "DeepSeek", "openai": "OpenAI", "none": "规则"}.get(p, p)
     if a:
+        if model and model.lower() in a["name"].lower():
+            return "%s · %s" % (a["name"], disp)      # 名字里已经带模型名，别再重复
         return ("%s · %s %s" % (a["name"], disp, model)).strip()
     return ("%s %s" % (disp, model)).strip()
 
