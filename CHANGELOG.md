@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.0 — 桌面 5D2 机背 App + 风鸟 AI 对话 + 门面（2026-12-31）
+
+> 本版汇总下面 2026-12-30/31 全部「未发布」条目：5D2 机背仿真桌面 App、风鸟 AI 侧栏（多智能体配置）/ 闭环调参、
+> 直接设参数并读回确认、菜单鼠标点击、项目改名「风鸟摄影智能体」、防 key 泄露护栏、截图/GIF/英文 README。
+
+- `docs/screenshots/`：4 张真机 5D2 联机截图（实时取景+AI 栏 / 说「把光圈设为 5.6」读回确认 / MENU / 回放）
+  和 4 帧 `demo.gif`（431KB），全部真窗口 `screencapture` 截的
+- `README.md`：顶部加「界面长什么样」图区；测试数 58 → 144；状态行写上真机已验证项
+- `README.en.md`：59 行 → 完整英文版（截图 / 对比表 / 安装 / 快速上手 / 桌面 App+AI 对话 /
+  预设表 / 限制 / 测试），和中文版对齐
+- 仓库描述改英文+中文双语，topics 补 `llm / dslr / tethering / open-source / python`
+- pyproject 版本 0.2.0 → 0.3.0，打 release `v0.3.0`
+
 ## 未发布 — 改名「风鸟摄影智能体」（2026-12-31）
 
 - 项目/桌面 app：风鸟摄影助手 → 风鸟摄影智能体（窗口标题、CFBundleName/DisplayName、启动器 alert、

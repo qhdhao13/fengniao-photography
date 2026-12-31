@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fengniao-photography"
-version = "0.2.0"
+version = "0.3.0"
 description = "风鸟摄影 — 老单反(Canon 5D2 起) + AI 智能体：场景预设、闭环测光、延时摄影+合成"
 readme = "README.md"
 requires-python = ">=3.9"

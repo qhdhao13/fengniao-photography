@@ -5,10 +5,24 @@
 一句话：**你说「拍 40 分钟流云延时」，它设参数、试拍、测光、连拍、合成视频。**
 
 基于 [`gphoto2` / `libgphoto2`](https://github.com/gphoto/libgphoto2)（PTP over USB），macOS / Linux。
+English README → [README.en.md](README.en.md)
 
-> 状态：v0.2.0，**离线链路全部通过（58 个 mock 相机用例，macOS/Linux CI）**；
-> 真机 Canon 5D2 联机验证中：2026-12-30 已实测 detect/info/preview/shoot/auto/bulb/timelapse/video/gif/
-> zoom（5x/10x 机身放大）/focus（清晰度读数）/web（MJPEG 取景控制台）/auto（切 M 档闭环），样片待补。
+> 状态：v0.2.0，**离线测试 144 项全过（mock 5D2 + 假 python-gphoto2，macOS/Linux CI）**；
+> 真机 Canon EOS 5D Mark II 已实测：detect / info / preview / shoot / auto（闭环测光）/ bulb / timelapse /
+> video / gif / zoom / focus / web / 桌面机背 App / 风鸟 AI 对话（说「这张暗」自动调参再拍、
+> 说「把光圈设为 5.6」直接设并读回确认）。
+
+## 界面长什么样
+
+![界面轮播：实时取景 → 说「把光圈设为 5.6」→ MENU 菜单 → 回放](docs/screenshots/demo.gif)
+
+| 实时取景 + 风鸟 AI 栏 | 说「把光圈设为 5.6」→ 相机读回确认 |
+|---|---|
+| ![实时取景](docs/screenshots/01-live.png) | ![AI 设光圈](docs/screenshots/02-ai-set-aperture.png) |
+| **MENU 菜单（4 个页签，鼠标能直接点）** | **回放：最近拍摄 + 信息条** |
+| ![MENU](docs/screenshots/03-menu.png) | ![回放](docs/screenshots/04-play.png) |
+
+以上都是真机 Canon EOS 5D Mark II 联机时截的，不是效果图。
 
 ---
 
@@ -230,7 +244,7 @@ scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影智能体.app（Tk
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 58 个离线用例（CLI 假相机 + 假 python-gphoto2 模块）
+python -m unittest discover -s tests -v     # 144 项离线用例（假相机 + 假 python-gphoto2 + 机背渲染 + AI 意图）
 python tests/live_smoke.py                  # 真机冒烟：detect/info/preview/shoot/analyze/zoom，带耗时
 python tests/live_smoke.py --bulb 2         # 再测 2 秒 BULB
 ```
