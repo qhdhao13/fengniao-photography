@@ -4,3 +4,7 @@ __pycache__/
 *.jpg
 *.CR2
 *.mp4
+ai.json
+.env
+*.pem
+*.key
