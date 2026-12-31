@@ -280,7 +280,7 @@ def resolve_agent(agent: dict) -> dict:
     if p == "none":
         return {"provider": "none", "agent": a}
     if p == "auto":
-        key = os.environ.get("DEEPSEEK_API_KEY") or ""
+        key = os.environ.get("DEEPSEEK_API_KEY") or a.get("api_key") or ""
         if key:
             return {"provider": "deepseek", "api_key": key,
                     "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),

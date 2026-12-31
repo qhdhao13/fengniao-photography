@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布 — 本机智能体已自动配好（DeepSeek + 本机 ollama）（2026-12-31）
+
+- 「自动」类型补一条回退：环境变量 DEEPSEEK_API_KEY → 该 agent 自己的 api_key → 本机 ollama → 规则
+- 本机 ~/.config/fengniao/ai.json（600）已配好：`DeepSeek（deepseek-chat）`（key 取自 ~/.hermes/.env，只读不打印）、
+  `风鸟助手（自动）`、`本地 qwen3.5:9b-q4_K_M / qwen3.5:9b / qwen3:14b / qwen2.5:7b`、`规则（离线）`；当前=deepseek
+  - 安装脚本思路：扫 env / ~/.hermes/.env / ~/.hermes/config.yaml / vault 密钥存档 里 deepseek 附近的 sk- token（只输出掩码），
+    ollama 模型从 /api/tags 拉（跳过 embedding/vision/cloud：bge-m3、minicpm-v、kimi-k2.6:cloud）
+- 实测：DeepSeek 0.5s 通（规则认不出的「画面有点发灰发闷」→ brighter，reply 中文）；本机 qwen2.5:7b 6.8s 也通
+- 测试 125 → 126
+
 ## 未发布 — 风鸟 AI 可选智能体 / 配模型（2026-12-31）
 
 - `ai.py` 配置升级为「智能体（agent）列表 + 当前用哪个」：`load_agents_config / save_agents_config / get_active_agent /

@@ -236,6 +236,16 @@ class TestAgentsConfig(unittest.TestCase):
         self.assertEqual(ai.llm_brain_name(r), "X · OpenAI gpt-x")
         self.assertEqual(ai._chat_base("http://localhost:1234/v1"), "http://localhost:1234/v1/chat/completions")
 
+    def test_auto_uses_agent_api_key_when_env_missing(self):
+        old = os.environ.pop("DEEPSEEK_API_KEY", None)
+        try:
+            cfg = ai.resolve_agent({"id": "a", "name": "自动", "provider": "auto", "api_key": "sk-test-auto"})
+            self.assertEqual(cfg["provider"], "deepseek")
+            self.assertEqual(cfg["api_key"], "sk-test-auto")
+        finally:
+            if old:
+                os.environ["DEEPSEEK_API_KEY"] = old
+
     def test_persona_goes_into_system_prompt(self):
         captured = {}
         orig = ai.llm_chat
