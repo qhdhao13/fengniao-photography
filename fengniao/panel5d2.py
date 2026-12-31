@@ -427,6 +427,35 @@ def render_live(w, h, snap, frame=None, extra=None) -> Image.Image:
 
 
 # ---------------------------------------------------------------- 菜单
+def menu_metrics(w: int, h: int, n_pages: int) -> dict:
+    """菜单布局（render_menu 和 menu_hit 共用一套，免得点到的位置和画的对不上）。"""
+    s = h / 504.0
+    tab_y0, tab_h = 8 * s, 42 * s
+    gap = 6 * s
+    tab_w = min(150 * s, (w - 24 * s - gap * (max(1, n_pages) - 1)) / max(1, n_pages))
+    top = tab_y0 + tab_h + 10 * s
+    footer_h = 64 * s
+    rowh = (h - footer_h - top) / MENU_VISIBLE
+    return {"s": s, "tab_y0": tab_y0, "tab_h": tab_h, "gap": gap, "tab_w": tab_w,
+            "top": top, "footer_h": footer_h, "rowh": rowh}
+
+
+def menu_hit(dx: float, dy: float, n_pages: int, w: int = 672, h: int = 504):
+    """菜单屏上的点击命中（坐标相对液晶左上角）：("tab", i) / ("row", k 可见行号) / None。"""
+    m = menu_metrics(w, h, n_pages)
+    if m["tab_y0"] <= dy <= m["tab_y0"] + m["tab_h"]:
+        if dx >= 12 * m["s"]:
+            i = int((dx - 12 * m["s"]) // (m["tab_w"] + m["gap"]))
+            if 0 <= i < n_pages and dx <= 12 * m["s"] + i * (m["tab_w"] + m["gap"]) + m["tab_w"]:
+                return ("tab", i)
+        return None
+    if m["top"] <= dy < h - m["footer_h"]:
+        k = int((dy - m["top"]) // m["rowh"])
+        if 0 <= k < MENU_VISIBLE:
+            return ("row", k)
+    return None
+
+
 def render_menu(w, h, snap) -> Image.Image:
     pages = snap.get("pages") or []
     m = snap.get("menu") or {}
@@ -440,10 +469,9 @@ def render_menu(w, h, snap) -> Image.Image:
     page = pages[pi]
     rows = page.get("rows") or []
 
-    tab_y0, tab_h = 8 * s, 42 * s
     n = len(pages)
-    gap = 6 * s
-    tab_w = min(150 * s, (w - 24 * s - gap * (n - 1)) / max(1, n))
+    mm = menu_metrics(w, h, n)
+    tab_y0, tab_h, gap, tab_w = mm["tab_y0"], mm["tab_h"], mm["gap"], mm["tab_w"]
     for i, pg in enumerate(pages):
         x0 = 12 * s + i * (tab_w + gap)
         sel = (i == pi)
@@ -454,9 +482,7 @@ def render_menu(w, h, snap) -> Image.Image:
     d.text((w - 14 * s, tab_y0 + tab_h / 2), f"{pi + 1}/{len(pages)}", font=font("din", int(17 * s)),
            fill="#8a9096", anchor="rm")
 
-    top = tab_y0 + tab_h + 10 * s
-    footer_h = 64 * s
-    rowh = (h - footer_h - top) / MENU_VISIBLE
+    top, footer_h, rowh = mm["top"], mm["footer_h"], mm["rowh"]
     sel_i = int(m.get("sel", 0) or 0)
     sel_i = max(0, min(sel_i, max(0, len(rows) - 1)))
     scroll = int(m.get("scroll", 0) or 0)
@@ -502,8 +528,8 @@ def render_menu(w, h, snap) -> Image.Image:
     cur = rows[sel_i] if 0 <= sel_i < len(rows) else {}
     if cur.get("help"):
         d.text((16 * s, h - 46 * s), str(cur["help"]), font=font("cjk", int(15 * s)), fill="#9aa0a7", anchor="lm")
-    d.text((16 * s, h - 22 * s), "转盘 移动/改值 · SET 确认/进入 · MENU 返回", font=font("cjk", int(14 * s)),
-           fill="#666c73", anchor="lm")
+    d.text((16 * s, h - 22 * s), "转盘 移动/改值 · SET 确认/进入 · 直接点某一行也能选/改 · MENU 返回",
+           font=font("cjk", int(14 * s)), fill="#666c73", anchor="lm")
     return img
 
 

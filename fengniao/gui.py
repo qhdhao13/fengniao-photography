@@ -1062,6 +1062,23 @@ class App:
             pass
         self._rebuild_pages()
         self._publish_snap()
+        # 切完档（比如刚才为了改快门切到 Manual）→ 接着把编辑状态打开
+        pk = getattr(self, "_pending_edit_key", None)
+        if pk:
+            self._pending_edit_key = None
+            rows = self.pages[self.menu["page"]]["rows"] if self.pages else []
+            for i, rr in enumerate(rows):
+                if rr.get("key") == pk:
+                    self.menu["sel"] = i
+                    vis = p5.MENU_VISIBLE
+                    sc = self.menu.get("scroll", 0)
+                    if i < sc:
+                        self.menu["scroll"] = i
+                    elif i >= sc + vis:
+                        self.menu["scroll"] = i - vis + 1
+                    self.menu["edit"] = False
+                    self._edit_start()
+                    break
 
     # ---------------- 取景帧 + 渲染 ----------------
     def _do_live(self):
@@ -1344,6 +1361,20 @@ class App:
         choices = row.get("choices") or []
         if not choices:
             self.say(f"✗「{row['label']}」没有可选值（相机没连，或这机型的 PTP 不给选单）")
+            return
+        # Av/Tv/P 档下相机把另一项锁成 auto（快门/光圈只有一个 "auto" 选项）：
+        # 先自动切到 M（Manual）档，等状态刷新回来再进编辑，别让用户对着 auto 干按转盘
+        key = row.get("key")
+        cur_mode = str((self.status or {}).get("autoexposuremode") or "")
+        if len(choices) <= 1 and key in ("shutterspeed", "aperture") and cur_mode.lower() not in ("manual", "m"):
+            mrow = next((r for r in self.pages[self.menu["page"]]["rows"] if r.get("key") == "autoexposuremode"), None)
+            if mrow and "Manual" in (mrow.get("choices") or []):
+                self.say(f"{cur_mode} 档下「{row['label']}」是自动的 → 先切到 M（Manual）档")
+                self._chat_add("sys", f"{cur_mode} 档下{row['label']}是自动的，已切到 M 档（Manual），转盘改完 SET 确认")
+                self._pending_edit_key = key
+                self._enqueue("setp", name="autoexposuremode", value="Manual")
+                return
+            self.say(f"✗「{row['label']}」在 {cur_mode} 档下只有 auto 一个选项（机身转盘拧到 M 才能改）")
             return
         self.menu["edit"] = True
         cur = str(row.get("value", ""))
@@ -1647,9 +1678,40 @@ class App:
     def _on_press(self, e):
         reg = self._region(e.x, e.y)
         if not reg:
+            # 菜单里直接点：点页签切页、点某一行选中、再点同一行进入编辑（编辑中再点=确认）
+            if self.mode == "menu" and self.chrome and self._s > 0:
+                dx = (e.x - self._ox) / self._s - p5.LCD[0]
+                dy = (e.y - self._oy) / self._s - p5.LCD[1]
+                if 0 <= dx <= p5.LCD[2] and 0 <= dy <= p5.LCD[3]:
+                    self._menu_click(dx, dy)
             return
         self._press = reg
         self._draw_press(reg, True)
+
+    def _menu_click(self, dx, dy):
+        hit = p5.menu_hit(dx, dy, len(self.pages), p5.LCD[2], p5.LCD[3])
+        if not hit or not self.pages:
+            return
+        kind, i = hit
+        if kind == "tab":
+            if i != self.menu["page"]:
+                self.menu.update({"page": i, "sel": 0, "scroll": 0, "edit": False, "pending": None})
+                self._touch()
+            return
+        rows = self.pages[self.menu["page"]]["rows"]
+        idx = self.menu.get("scroll", 0) + i
+        if idx >= len(rows):
+            return
+        if idx == self.menu["sel"]:
+            if self.menu.get("edit"):
+                self._edit_commit()
+            else:
+                self._edit_start()
+        else:
+            self.menu["sel"] = idx
+            self.menu["edit"] = False
+            self.menu["pending"] = None
+            self._touch()
 
     def _on_release(self, e):
         reg = self._press

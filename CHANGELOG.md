@@ -1,5 +1,18 @@
 # Changelog
 
+## 未发布 — 菜单里直接点着改参数（2026-12-31）
+
+- 面板菜单支持鼠标点击：`panel5d2.menu_metrics()` + `menu_hit()`（和 render_menu 共用一套布局公式，放大也一致）：
+  点页签切页；点某一行 = 选中，再点同一行 = 进入编辑，编辑中再点 = 确认；点别的行 = 取消编辑换行
+- Av/Tv/P 档下 `shutterspeed` / `aperture` 相机只给一个 `auto` 选项（转盘怎么转都原地）：
+  SET/点行进入编辑时发现 choices ≤ 1 → 自动 `autoexposuremode=Manual`，等状态刷新后自动进入该行编辑
+  （侧栏 sys 提示"AV 档下快门速度是自动的，已切到 M 档"）；choices 还是没有则明说原因
+- 菜单底部提示改成「转盘 移动/改值 · SET 确认/进入 · 直接点某一行也能选/改 · MENU 返回」
+- 真机实测（用 canvas.event_generate 模拟真实点击）：点 MENU 进菜单 → 点「光圈」行两次 → 编辑态 pending 4 →
+  点转盘 → 22 → 点 SET → `✓ aperture = 22`；点「快门速度」行两次 → 自动切 Manual（55 个快门档）→ 转盘 0.4→0.3 →
+  SET → `✓ shutterspeed = 0.3`；测完已复原 Av / 4
+- 测试 126 → 128（menu_hit 命中/缩放）
+
 ## 未发布 — 修侧栏输入框不见了（2026-12-31）
 
 - 原因：侧栏里 `chat Text` 用 `fill=both expand=True` 先 pack，Text 默认要 24 行高 → 总需求超过窗口后，

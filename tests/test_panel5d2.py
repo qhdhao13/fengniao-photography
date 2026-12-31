@@ -178,6 +178,27 @@ class TestMenu(unittest.TestCase):
         im = p5.render_menu(672, 504, snap(mode="menu", pages=[]))
         self.assertEqual(im.size, (672, 504))
 
+    def test_menu_hit_matches_layout(self):
+        n = 4
+        mm = p5.menu_metrics(672, 504, n)
+        # 页签：第 2 个页签的中间点
+        x = 12 * mm["s"] + 1 * (mm["tab_w"] + mm["gap"]) + mm["tab_w"] / 2
+        y = mm["tab_y0"] + mm["tab_h"] / 2
+        self.assertEqual(p5.menu_hit(x, y, n), ("tab", 1))
+        # 行：第 0 / 2 / 5 行
+        for k in (0, 2, 5):
+            self.assertEqual(p5.menu_hit(300, mm["top"] + (k + 0.5) * mm["rowh"], n), ("row", k))
+        # 底部说明区不是行
+        self.assertIsNone(p5.menu_hit(300, 504 - 30, n))
+        # 页签右边的页码区不是页签
+        self.assertIsNone(p5.menu_hit(668, y, n))
+
+    def test_menu_hit_scales_with_size(self):
+        mm = p5.menu_metrics(1344, 1008, 4)
+        self.assertAlmostEqual(mm["rowh"], p5.menu_metrics(672, 504, 4)["rowh"] * 2, places=3)
+        # 放大 2 倍后，原来在 (300, 100) 的命中也放大 2 倍
+        self.assertEqual(p5.menu_hit(600, 200, 4, 1344, 1008), p5.menu_hit(300, 100, 4, 672, 504))
+
     def test_menu_small_size_does_not_crash(self):
         m = {"page": 0, "sel": 0, "edit": False, "pending": None, "scroll": 0}
         im = p5.render_menu(320, 240, snap(mode="menu", pages=pages(), menu=m))
