@@ -287,7 +287,7 @@ class App:
 
         tk.Label(side, text="最近拍摄", bg="#111316", fg="#7c838b", font=("Hiragino Sans GB", 11),
                  anchor="w").pack(fill="x", padx=12, pady=(8, 2))
-        self.thumb = tk.Label(side, bg="#08090b", fg="#5d6268", text="还没有照片", height=8,
+        self.thumb = tk.Label(side, bg="#08090b", fg="#5d6268", text="还没有照片", height=5,
                               font=("Hiragino Sans GB", 11), cursor="hand2")
         self.thumb.pack(padx=12, pady=(0, 2))
         self.thumb.bind("<Button-1>", lambda e: self.enter_play())
@@ -295,29 +295,31 @@ class App:
                                   font=("Hiragino Sans GB", 10))
         self.lbl_thumb.pack(fill="x", padx=12)
 
-        self.chat = tk.Text(side, bg="#0c0d0f", fg="#d6dbe1", relief="flat", wrap="word", state="disabled",
-                            font=("Hiragino Sans GB", 13), padx=10, pady=8, insertbackground="#fff",
-                            spacing1=2, spacing3=6, highlightthickness=1, highlightbackground="#1c2024",
-                            takefocus=0)
-        self.chat.pack(fill="both", expand=True, padx=10, pady=(8, 4))
-        self.chat.bind("<Button-1>", lambda e: "break")
-        self.chat.tag_configure("you", foreground="#8fc1f0")
-        self.chat.tag_configure("ai", foreground="#d6dbe1")
-        self.chat.tag_configure("sys", foreground="#7c838b")
+        # 输入框和快捷词先 pack 到底部（side="bottom"），最后再 pack 会话区去撑满中间：
+        # 否则会话区（Text 默认 24 行）会把后面 pack 的输入框挤成 1 像素高（就是"对话窗不见了"）
+        chips = tk.Frame(side, bg="#111316")
+        chips.pack(side="bottom", fill="x", padx=10, pady=(0, 10))
+        for label in ("亮一点", "太亮了", "有点糊", "重拍", "满意"):
+            self._flat_btn(chips, label, lambda t=label: self.ai_submit(t),
+                           font=("Hiragino Sans GB", 11), padx=5, pady=3).pack(side="left", padx=2)
 
         row = tk.Frame(side, bg="#111316")
-        row.pack(fill="x", padx=10, pady=(0, 4))
+        row.pack(side="bottom", fill="x", padx=10, pady=(0, 4))
         self.entry = tk.Entry(row, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat",
                               font=("Hiragino Sans GB", 13))
         self.entry.pack(side="left", fill="x", expand=True, ipady=6)
         self.entry.bind("<Return>", self._on_entry_return)
         self._flat_btn(row, "发送", self.ai_submit, bg="#2b6cb0", fg="#ffffff").pack(side="left", padx=(6, 0), ipady=4)
 
-        chips = tk.Frame(side, bg="#111316")
-        chips.pack(fill="x", padx=10, pady=(0, 10))
-        for label in ("亮一点", "太亮了", "有点糊", "重拍", "满意"):
-            self._flat_btn(chips, label, lambda t=label: self.ai_submit(t),
-                           font=("Hiragino Sans GB", 11), padx=5, pady=3).pack(side="left", padx=2)
+        self.chat = tk.Text(side, bg="#0c0d0f", fg="#d6dbe1", relief="flat", wrap="word", state="disabled",
+                            font=("Hiragino Sans GB", 13), padx=10, pady=8, insertbackground="#ffffff",
+                            spacing1=2, spacing3=6, highlightthickness=1, highlightbackground="#1c2024",
+                            height=6, takefocus=0)
+        self.chat.pack(side="top", fill="both", expand=True, padx=10, pady=(8, 4))
+        self.chat.bind("<Button-1>", lambda e: "break")
+        self.chat.tag_configure("you", foreground="#8fc1f0")
+        self.chat.tag_configure("ai", foreground="#d6dbe1")
+        self.chat.tag_configure("sys", foreground="#7c838b")
 
         self._chat_add("sys", "可以打字，也可以点下面的快捷词。例：这张有点暗 / 有点糊 / 调整参数再拍… / 满意了")
         self._update_thumb()
@@ -578,7 +580,8 @@ class App:
                 im = im0.convert("RGB")
                 im.thumbnail((SIDEBAR_W - 28, 240), p5.BILINEAR)
             self._thumb_photo = ImageTk.PhotoImage(im)
-            self.thumb.configure(image=self._thumb_photo, text="")
+            # 有图之后 height/width 是像素不是行数了：不归零的话缩略图会被压成几像素高的一条
+            self.thumb.configure(image=self._thumb_photo, text="", height=0, width=0)
         except Exception:
             return
         try:

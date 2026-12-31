@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布 — 修侧栏输入框不见了（2026-12-31）
+
+- 原因：侧栏里 `chat Text` 用 `fill=both expand=True` 先 pack，Text 默认要 24 行高 → 总需求超过窗口后，
+  后面 pack 的输入框行/快捷词被挤成 1 像素高（Tk 判“挤不下”向来牺牲后 pack 的）
+  → 输入框和快捷词改为先 `side="bottom"` pack，最后 pack 聊天区；Text 指定 `height=6`
+- 顺带：`thumb`（最近拍摄缩略图）Label 带图后 `height/width` 的单位从“行/字符”变成“像素”，
+  之前设的 `height=8` 把它压成 8 像素一条 → `_update_thumb` 设图时 `height=0, width=0` 恢复自然尺寸（实测 244px 高）
+- 真机+截图验证：侧栏从上到下 标题 / 相机状态 / 最近拍摄缩略图 / 对话文字 / 输入框 / 快捷词 都在；
+  输入框高度 51px、聊天区 350px；窗口重开后输入框像素已确认是 #1b1f24
+
 ## 未发布 — 本机智能体已自动配好（DeepSeek + 本机 ollama）（2026-12-31）
 
 - 「自动」类型补一条回退：环境变量 DEEPSEEK_API_KEY → 该 agent 自己的 api_key → 本机 ollama → 规则
