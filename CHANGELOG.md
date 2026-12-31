@@ -1,5 +1,24 @@
 # Changelog
 
+## 未发布 — 白屏修复（Tk 8.5）+ 风鸟 AI 对话/最近照片/图像确认（2026-12-31）
+
+- **白板 bug**：macOS 26 上 Apple 自带 Tk 8.5（/usr/bin/python3）窗口画出来全白（连 canvas 绿色都看不见，`screencapture -l` 验过）；
+  换 Homebrew python3.14 + Tk 9 的 venv `~/.hermes/venvs/fengniao-gui`（system-site-packages，装了 gphoto2/Pillow/numpy/pyobjc）后正常
+  - `gui.py` 的 `_ensure_tk()`：Tk<8.6 时自动 exec 到 venv（`FENGNIAO_GUI_PY` 可覆盖）；`make_app.sh` launcher 也优先用 venv
+- 新 `fengniao/ai.py`（纯标准库）：`analyze_photo`（中位/均值/溢出/死黑/中心拉普拉斯方差，大 JPEG 先 draft 缩解）、
+  `classify` 规则意图（暗/亮/糊/重拍/拍/满意/帮助）、`interpret`（规则优先 → 认不出再问大模型 → 都没有回帮助）、
+  `plan_ev_step / plan_shutter_step / plan_iso_step`（按相机真实 choices 走一档，到顶返回 None）、
+  `load_llm_config`（DEEPSEEK_API_KEY 或 ~/.config/fengniao/ai.json，或本机 ollama qwen2.5:7b）
+- `gui.py`：
+  - 右侧「风鸟 AI」栏（420px）：最近拍摄缩略图（点图进回放）+ 对话记录 + 输入框 + 快捷词
+  - `ai_submit → interpret → _ai_run`：嫌暗/嫌亮改曝光补偿（手动档改快门，到顶换 ISO）→ 再拍 → 读中位亮度，最多 3 轮；
+    嫌糊加快快门/提 ISO → 再拍比清晰度，最多 2 轮；每轮把数字回给用户；"满意"即确认留着
+  - 拍完液晶「图像确认」2.5 秒（mode=review，复用 render_play）；`_shot_measure` 一次搞定 拍+体检+缩略图+回显
+  - 输入框打字时屏蔽空格/回车/方向键等快捷键（Tk root 绑定加 focus 判断，Entry 的 Return 返回 break）
+- 真机实测：`这张拍的有些暗了` → EC 0.3→0.6→1.3→2 三连拍、中位 0.02→0.05（场景太暗到顶，如实回报"还差一点"）；
+  `有点糊` → ISO 2000→2500→3200、清晰度 10→16 报"清楚了"；测试后都把参数改回原位
+- 测试 101 → 117（+16：`tests/test_ai.py`）
+
 ## 未发布 — 图形界面重做成 5D2 机背仿真（2026-12-31）
 
 - 新增 `fengniao/panel5d2.py`（纯 PIL 渲染，不依赖 Tk）：1120x780 机背底图（液晶黑框 / 机背按键 /

@@ -259,7 +259,7 @@ def _vignette(size):
     r2 = np.clip(nx * nx + ny * ny, 0, 2) ** 1.2
     f = np.clip(1.0 - 0.055 * r2, 0, 1) * 255.0
     a = f.astype("uint8")
-    return Image.fromarray(a, "L").convert("RGB")
+    return Image.fromarray(a).convert("RGB")
 
 
 def lcd_grade(im: Image.Image) -> Image.Image:

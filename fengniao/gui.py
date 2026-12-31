@@ -43,6 +43,8 @@ except Exception:  # pragma: no cover
 HOME_OUT = os.path.expanduser("~/Pictures/风鸟摄影")
 OUTDIR = os.path.join(HOME_OUT, "gui")          # Console.shoot() 存这里（和网页控制台一致）
 BG = "#0b0c0d"
+SIDEBAR_W = 420                                  # 右侧「风鸟 AI」对话栏宽度（pixel）
+GUI_PY = os.environ.get("FENGNIAO_GUI_PY") or os.path.expanduser("~/.hermes/venvs/fengniao-gui/bin/python")  # 装了 Tk≥8.6 的 venv
 
 
 def sharp_of(im) -> float:
@@ -88,6 +90,7 @@ PY = sys.executable
 FN = [PY, os.path.join(PROJ, "bin", "fengniao")]
 
 from fengniao import panel5d2 as p5
+from fengniao import ai as ai_mod
 from fengniao import compose as compose_mod
 from fengniao import exposure as exposure_mod
 from fengniao import presets as presets_mod
@@ -134,8 +137,14 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("风鸟摄影助手 · EOS 5D Mark II")
-        root.geometry("1160x812")
-        root.minsize(900, 620)
+        try:
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        except Exception:
+            sw, sh = 1920, 1080
+        win_w = max(1100, min(1640, sw - 40))
+        win_h = max(640, min(860, sh - 90))
+        root.geometry(f"{win_w}x{win_h}")
+        root.minsize(1080, 640)
         root.configure(bg=BG)
         self.jobs: queue.Queue = queue.Queue()
         self._ui_q: queue.Queue = queue.Queue()   # Tk 不是线程安全：worker 只往这里塞，主线程 _pump 执行
@@ -187,6 +196,14 @@ class App:
         self._log_win = None
         self._log_text = None
 
+        # AI 对话 / 最近成片 / 图像确认
+        self.last_shot = None            # {"path": str, "metrics": {...}, "ts": float}
+        self.review = None               # 拍完在液晶上"图像确认"：{"im": PIL, "until": ts, "name": ...}
+        self._review_im = None
+        self._thumb_photo = None
+        self.chat_lines: deque = deque(maxlen=200)
+        self._ai_cfg = None
+
         self._build_ui()
         self._rebuild_pages()
         self._publish_snap()
@@ -197,8 +214,10 @@ class App:
     # ================================================================ UI 骨架
     def _build_ui(self):
         r = self.root
-        self.canvas = tk.Canvas(r, bg=BG, highlightthickness=0, bd=0)
-        self.canvas.pack(fill="both", expand=True)
+        self.main = tk.Frame(r, bg=BG)
+        self.main.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(self.main, bg=BG, highlightthickness=0, bd=0)
+        self.canvas.pack(side="left", fill="both", expand=True)
         self._bg_item = self.canvas.create_image(0, 0, anchor="nw")
         self._lcd_item = self.canvas.create_image(0, 0, anchor="nw")
         self.canvas.bind("<Configure>", self._on_configure)
@@ -206,23 +225,393 @@ class App:
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<MouseWheel>", self._on_wheel)
-        r.bind("<space>", lambda e: self._press_action("shutter"))
-        r.bind("<Key-m>", lambda e: self.toggle_menu())
-        r.bind("<Key-i>", lambda e: self.cycle_info())
-        r.bind("<Key-p>", lambda e: self.toggle_play())
-        r.bind("<Return>", lambda e: self._press_action("set"))
-        r.bind("<Left>", lambda e: self._rotate(-1))
-        r.bind("<Right>", lambda e: self._rotate(1))
-        r.bind("<Up>", lambda e: self._rotate(-1))
-        r.bind("<Down>", lambda e: self._rotate(1))
-        r.bind("<plus>", lambda e: self.cycle_zoom())
-        r.bind("<equal>", lambda e: self.cycle_zoom())
-        r.bind("<minus>", lambda e: self.cycle_zoom(-1))
-        r.bind("<Key-0>", lambda e: self.set_zoom(0))
+
+        def key(fn):
+            # 在输入框里打字时不要让快捷键抢键（空格/回车/方向键/M/I/P 都是输入要用到的）
+            def h(e):
+                try:
+                    if self.root.focus_get() is getattr(self, "entry", None):
+                        return None
+                except Exception:
+                    pass
+                fn()
+                return None
+            return h
+
+        r.bind("<space>", key(lambda: self._press_action("shutter")))
+        r.bind("<Key-m>", key(self.toggle_menu))
+        r.bind("<Key-i>", key(self.cycle_info))
+        r.bind("<Key-p>", key(self.toggle_play))
+        r.bind("<Return>", key(lambda: self._press_action("set")))
+        r.bind("<Left>", key(lambda: self._rotate(-1)))
+        r.bind("<Right>", key(lambda: self._rotate(1)))
+        r.bind("<Up>", key(lambda: self._rotate(-1)))
+        r.bind("<Down>", key(lambda: self._rotate(1)))
+        r.bind("<plus>", key(self.cycle_zoom))
+        r.bind("<equal>", key(self.cycle_zoom))
+        r.bind("<minus>", key(lambda: self.cycle_zoom(-1)))
+        r.bind("<Key-0>", key(lambda: self.set_zoom(0)))
         r.bind("<F11>", lambda e: self._set_fullscreen(not self._is_fs()))
         r.bind("<Escape>", lambda e: self._set_fullscreen(False))
         r.bind("<F9>", lambda e: self.toggle_chrome())
+        self._build_sidebar(self.main)
         self.say("就绪：窗口是 5D2 机背。MENU 菜单 · INFO. 显示 · ▶ 回放 · 🔍 放大 · 转盘 光圈 · 主转盘 快门 · 空格 拍")
+
+    # ================================================================ 右侧「风鸟 AI」栏
+    def _flat_btn(self, parent, text, cmd, bg="#22262b", fg="#cfd5db", font=("Hiragino Sans GB", 12), padx=8, pady=4):
+        """macOS 上 tk.Button 会套原生样式（白底），机背风格的小按钮用 Label + 点击绑。"""
+        b = tk.Label(parent, text=text, bg=bg, fg=fg, font=font, padx=padx, pady=pady, cursor="hand2")
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.configure(bg="#2f353c"))
+        b.bind("<Leave>", lambda e: b.configure(bg=bg))
+        return b
+
+    def _build_sidebar(self, parent):
+        side = tk.Frame(parent, bg="#111316", width=SIDEBAR_W, highlightbackground="#24282d", highlightthickness=1)
+        side.pack(side="right", fill="y")
+        side.pack_propagate(False)
+        self.side = side
+        head = tk.Frame(side, bg="#111316")
+        head.pack(fill="x", padx=12, pady=(10, 2))
+        tk.Label(head, text="风鸟 AI", bg="#111316", fg="#e8edf2",
+                 font=("Hiragino Sans GB", 16, "bold")).pack(side="left")
+        self._ai_cfg = ai_mod.load_llm_config()
+        self.lbl_brain = tk.Label(head, text=ai_mod.llm_brain_name(self._ai_cfg), bg="#111316", fg="#7c838b",
+                                  font=("Hiragino Sans GB", 11))
+        self.lbl_brain.pack(side="right")
+        self.lbl_conn = tk.Label(side, text="相机：连接中…", bg="#111316", fg="#98a2b3", anchor="w",
+                                 font=("Hiragino Sans GB", 11))
+        self.lbl_conn.pack(fill="x", padx=12)
+
+        tk.Label(side, text="最近拍摄", bg="#111316", fg="#7c838b", font=("Hiragino Sans GB", 11),
+                 anchor="w").pack(fill="x", padx=12, pady=(8, 2))
+        self.thumb = tk.Label(side, bg="#08090b", fg="#5d6268", text="还没有照片", height=8,
+                              font=("Hiragino Sans GB", 11), cursor="hand2")
+        self.thumb.pack(padx=12, pady=(0, 2))
+        self.thumb.bind("<Button-1>", lambda e: self.enter_play())
+        self.lbl_thumb = tk.Label(side, text="", bg="#111316", fg="#7c838b", anchor="w",
+                                  font=("Hiragino Sans GB", 10))
+        self.lbl_thumb.pack(fill="x", padx=12)
+
+        self.chat = tk.Text(side, bg="#0c0d0f", fg="#d6dbe1", relief="flat", wrap="word", state="disabled",
+                            font=("Hiragino Sans GB", 13), padx=10, pady=8, insertbackground="#fff",
+                            spacing1=2, spacing3=6, highlightthickness=1, highlightbackground="#1c2024",
+                            takefocus=0)
+        self.chat.pack(fill="both", expand=True, padx=10, pady=(8, 4))
+        self.chat.bind("<Button-1>", lambda e: "break")
+        self.chat.tag_configure("you", foreground="#8fc1f0")
+        self.chat.tag_configure("ai", foreground="#d6dbe1")
+        self.chat.tag_configure("sys", foreground="#7c838b")
+
+        row = tk.Frame(side, bg="#111316")
+        row.pack(fill="x", padx=10, pady=(0, 4))
+        self.entry = tk.Entry(row, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat",
+                              font=("Hiragino Sans GB", 13))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=6)
+        self.entry.bind("<Return>", self._on_entry_return)
+        self._flat_btn(row, "发送", self.ai_submit, bg="#2b6cb0", fg="#ffffff").pack(side="left", padx=(6, 0), ipady=4)
+
+        chips = tk.Frame(side, bg="#111316")
+        chips.pack(fill="x", padx=10, pady=(0, 10))
+        for label in ("亮一点", "太亮了", "有点糊", "重拍", "满意"):
+            self._flat_btn(chips, label, lambda t=label: self.ai_submit(t),
+                           font=("Hiragino Sans GB", 11), padx=5, pady=3).pack(side="left", padx=2)
+
+        self._chat_add("sys", "可以打字，也可以点下面的快捷词。例：这张有点暗 / 有点糊 / 调整参数再拍… / 满意了")
+        self._update_thumb()
+
+    def _on_entry_return(self, e):
+        self.ai_submit()
+        return "break"
+
+    def _chat_add(self, who, text):
+        try:
+            t = self.chat
+        except Exception:
+            return
+        t.configure(state="normal")
+        if who == "你":
+            t.insert("end", f"你：{text}\n", "you")
+        elif who == "风鸟":
+            t.insert("end", f"风鸟：{text}\n", "ai")
+        else:
+            t.insert("end", f"{text}\n", "sys")
+        try:
+            if int(t.index("end-1c").split(".")[0]) > 400:
+                t.delete("1.0", "100.0")
+        except Exception:
+            pass
+        t.configure(state="disabled")
+        t.see("end")
+        self.chat_lines.append((who, text))
+
+    def _update_thumb(self, path=None):
+        """侧栏「最近拍摄」缩略图。"""
+        path = path or (self.last_shot or {}).get("path")
+        if not path or not os.path.exists(path):
+            files = self._shot_files()
+            path = files[0] if files else None
+        if not path or Image is None or ImageTk is None:
+            return
+        try:
+            with Image.open(path) as im0:
+                try:
+                    im0.draft("RGB", (800, 600))
+                except Exception:
+                    pass
+                im = im0.convert("RGB")
+                im.thumbnail((SIDEBAR_W - 28, 240), p5.BILINEAR)
+            self._thumb_photo = ImageTk.PhotoImage(im)
+            self.thumb.configure(image=self._thumb_photo, text="")
+        except Exception:
+            return
+        try:
+            self.lbl_thumb.configure(text=f"{os.path.basename(path)} · {len(self._shot_files())} 张 · 点图回放")
+        except Exception:
+            pass
+
+    # ================================================================ AI 对话
+    def ai_submit(self, text=None):
+        """输入框 / 快捷词 / 回车都走这里。解析意图在 worker 线程里做（可能调大模型，不卡 UI）。"""
+        if text is None:
+            try:
+                text = self.entry.get()
+                self.entry.delete(0, "end")
+            except Exception:
+                text = ""
+        text = str(text or "").strip()
+        if not text:
+            return
+        self._chat_add("你", text)
+        ctx = {"status": dict(self.status), "last": (self.last_shot or {}).get("metrics"),
+               "last_path": (self.last_shot or {}).get("path")}
+
+        def go():
+            try:
+                cfg = ai_mod.load_llm_config()
+                self._ai_cfg = cfg
+                r = ai_mod.interpret(text, ctx, cfg=cfg)
+                if r.get("reply"):
+                    self.ui(self._chat_add, "风鸟", r["reply"])
+                self._ai_run(r.get("intent") or "help", r.get("amount") or "normal")
+            except Exception as e:
+                self.ui(self._chat_add, "风鸟", f"✗ 出错了：{e}")
+        self._enqueue("call", fn=go)
+
+    def _ai_run(self, intent, amount):
+        """worker 线程：按意图执行（调参 → 再拍 → 体检 → 回话）。"""
+        c = self.console
+        if intent == "chat":
+            return
+        if intent == "help":
+            return
+        if intent == "satisfied":
+            p = (self.last_shot or {}).get("path") or ""
+            self.ui(self._chat_add, "风鸟", "好，这张留着了" + (f"：{os.path.basename(p)}" if p else ""))
+            return
+        if c is None:
+            self.ui(self._chat_add, "风鸟", "相机没连上（MENU → 风鸟 → 重连相机 试一下）")
+            return
+        if intent in ("shoot", "retake"):
+            rec = self._shot_measure(c)
+            met = rec.get("metrics") or {}
+            if met:
+                self.ui(self._chat_add, "风鸟",
+                        f"拍好了：中位亮度 {met['median']:.2f} · 溢出 {met['clip_hi']*100:.1f}% · 清晰度 {met['sharp']:.0f}")
+            self._refresh_status()
+            return
+        if intent == "brighter":
+            self._ai_brightness(c, amount, +1)
+        elif intent == "darker":
+            self._ai_brightness(c, amount, -1)
+        elif intent == "blur":
+            self._ai_sharpen(c, amount)
+
+    def _chat(self, text):
+        self.ui(self._chat_add, "风鸟", text)
+
+    def _shot_measure(self, c) -> dict:
+        """worker 线程：拍一张 + 成片体检 + 记 last_shot；UI 侧更新缩略图 + 液晶图像确认。"""
+        p = None
+        for attempt in range(2):
+            try:
+                p = c.shoot()
+                break
+            except Exception:
+                if attempt == 1:
+                    raise
+                time.sleep(0.8)
+        if p is None:
+            raise RuntimeError("拍摄没有返回文件")
+        met = None
+        try:
+            met = ai_mod.analyze_photo(p)
+        except Exception as e:
+            self.ui(self.say, f"⚠ 成片体检失败：{e}")
+        rec = {"path": p, "metrics": met, "ts": time.time()}
+        self.last_shot = rec
+        self.ui(self._after_shot_ui, p, met)
+        return rec
+
+    def _after_shot_ui(self, path, met=None):
+        """主线程：拍了照之后——写日志、更新侧栏缩略图、液晶上做 2.5 秒"图像确认"。"""
+        self._files_cache = ([], 0.0)
+        msg = f"✓ 已拍：{os.path.basename(path)}"
+        if met:
+            msg += f"  中位 {met['median']:.2f} · 溢出 {met['clip_hi'] * 100:.1f}% · 清晰度 {met['sharp']:.0f}"
+        self.say(msg)
+        self._update_thumb(path)
+        self._show_review(path)
+
+    def _show_review(self, path):
+        """图像确认：拍完把成片贴到液晶上 2.5 秒（像 5D2 拍完自动回显）。"""
+        if Image is None:
+            return
+        try:
+            with Image.open(path) as im0:
+                try:
+                    im0.draft("RGB", (1600, 1100))
+                except Exception:
+                    pass
+                im = im0.convert("RGB")
+                im.thumbnail((1600, 1100), p5.BILINEAR)
+        except Exception:
+            return
+        self._review_im = im
+        self.review = {"im": im, "until": time.time() + 2.5, "name": os.path.basename(path)}
+        self.mode = "review"
+        self._publish_snap()
+
+    def _ai_brightness(self, c, amount, direction):
+        """嫌暗/嫌亮：闭环调一档 → 再拍 → 看中位亮度，最多调 3 轮。"""
+        delta_map = {"slight": 0.05, "normal": 0.10, "strong": 0.18}
+        rec = self.last_shot
+        if not rec or not rec.get("metrics") or not os.path.exists(rec.get("path") or ""):
+            self._chat("还没拍过照片，我先拍一张看看亮度…")
+            rec = self._shot_measure(c)
+        met = rec.get("metrics") or {}
+        cur = met.get("median", 0.45)
+        target = max(0.15, min(0.80, cur + direction * delta_map.get(amount, 0.10)))
+        self._chat(f"现在中位亮度 {cur:.2f}，目标 {target:.2f}")
+        changed = []
+        for i in range(3):
+            met = rec.get("metrics") or {}
+            if met and abs(met.get("median", 0) - target) <= 0.04:
+                break
+            st = dict(self.status)
+            mode = str(st.get("autoexposuremode") or "")
+            want = +1 if (met.get("median", 0) < target) else -1
+            ev_choices = st.get("choices_exposurecompensation") or []
+            if ev_choices and mode.lower() not in ("manual", "m", "bulb"):
+                cur_ec = st.get("exposurecompensation")
+                nxt = ai_mod.plan_ev_step(cur_ec, ev_choices, want, amount if i == 0 else "normal")
+                if nxt and nxt != cur_ec:
+                    try:
+                        c.set_param("exposurecompensation", nxt)
+                        self.status["exposurecompensation"] = nxt
+                        changed.append(f"曝光补偿 {cur_ec}→{nxt}")
+                    except Exception as e:
+                        self._chat(f"✗ 改曝光补偿失败：{e}")
+                        break
+                else:
+                    self._chat("曝光补偿到顶了，改 ISO 试试")
+                    nxt_iso = ai_mod.plan_iso_step(st.get("iso"), st.get("choices_iso") or [], want,
+                                                   amount if i == 0 else "normal")
+                    if nxt_iso and nxt_iso != st.get("iso"):
+                        c.set_param("iso", nxt_iso)
+                        self.status["iso"] = nxt_iso
+                        changed.append(f"ISO {st.get('iso')}→{nxt_iso}")
+                    else:
+                        self._chat("补偿和 ISO 都到头了，再亮/再暗得动快门或光圈（按 MENU 手动改）")
+                        break
+            else:
+                cur_sh = st.get("shutterspeed")
+                nxt_sh = ai_mod.plan_shutter_step(cur_sh, st.get("choices_shutterspeed") or [], want,
+                                                  amount if i == 0 else "normal")
+                if nxt_sh and nxt_sh != cur_sh:
+                    try:
+                        c.set_param("shutterspeed", nxt_sh)
+                        self.status["shutterspeed"] = nxt_sh
+                        changed.append(f"快门 {cur_sh}→{nxt_sh}")
+                    except Exception as e:
+                        self._chat(f"✗ 改快门失败：{e}")
+                        break
+                else:
+                    nxt_iso = ai_mod.plan_iso_step(st.get("iso"), st.get("choices_iso") or [], want,
+                                                   amount if i == 0 else "normal")
+                    if nxt_iso and nxt_iso != st.get("iso"):
+                        c.set_param("iso", nxt_iso)
+                        self.status["iso"] = nxt_iso
+                        changed.append(f"ISO {st.get('iso')}→{nxt_iso}")
+                    else:
+                        self._chat("快门和 ISO 都到头了")
+                        break
+            rec = self._shot_measure(c)
+            met = rec.get("metrics") or {}
+            if met:
+                self._chat(f"第 {i + 1} 次：中位 {met.get('median', 0):.2f}，溢出 {met.get('clip_hi', 0) * 100:.1f}%")
+        if changed:
+            self._chat("调了：" + "，".join(changed))
+        met = rec.get("metrics") or {}
+        if met:
+            ok = abs(met.get("median", 0) - target) <= 0.05
+            self._chat(f"结果：中位 {met.get('median', 0):.2f}（目标 {target:.2f}），溢出 {met.get('clip_hi', 0) * 100:.1f}%"
+                       + ("，差不多到目标了" if ok else "，还差一点——再说一句我再调"))
+        self._refresh_status()
+
+    def _ai_sharpen(self, c, amount):
+        """嫌糊：加快快门（手动档）/ 提 ISO 让相机自动加快快门（其它档），再拍看清晰度，最多 2 轮。"""
+        rec = self.last_shot
+        if not rec or not rec.get("metrics") or not os.path.exists(rec.get("path") or ""):
+            rec = self._shot_measure(c)
+        base = (rec.get("metrics") or {}).get("sharp", 0.0)
+        self._chat(f"现在清晰度 {base:.0f}（中心拉普拉斯方差）。快门慢/手抖或没对上焦都会糊，我先加快快门再拍")
+        best = base
+        steps = []
+        for i in range(2):
+            st = dict(self.status)
+            mode = str(st.get("autoexposuremode") or "")
+            sh_choices = st.get("choices_shutterspeed") or []
+            iso_choices = st.get("choices_iso") or []
+            did = False
+            if mode.lower() in ("manual", "m") and len(sh_choices) > 1:
+                nxt_sh = ai_mod.plan_shutter_step(st.get("shutterspeed"), sh_choices, -1, amount if i == 0 else "normal")
+                if nxt_sh:
+                    c.set_param("shutterspeed", nxt_sh)
+                    steps.append(f"快门 {st.get('shutterspeed')}→{nxt_sh}")
+                    self.status["shutterspeed"] = nxt_sh
+                    nxt_iso = ai_mod.plan_iso_step(st.get("iso"), iso_choices, +1, "normal")
+                    if nxt_iso:
+                        c.set_param("iso", nxt_iso)
+                        steps.append(f"ISO {st.get('iso')}→{nxt_iso}")
+                        self.status["iso"] = nxt_iso
+                    did = True
+            else:
+                nxt_iso = ai_mod.plan_iso_step(st.get("iso"), iso_choices, +1, amount if i == 0 else "normal")
+                if nxt_iso:
+                    c.set_param("iso", nxt_iso)
+                    steps.append(f"ISO {st.get('iso')}→{nxt_iso}（相机自动加快快门）")
+                    self.status["iso"] = nxt_iso
+                    did = True
+            if not did:
+                self._chat("快门/ISO 已经到头，再快只能缩小光圈或者补光")
+                break
+            rec = self._shot_measure(c)
+            sh = (rec.get("metrics") or {}).get("sharp", 0.0)
+            self._chat(f"第 {i + 1} 次：清晰度 {sh:.0f}")
+            if sh > best * 1.10:
+                best = sh
+            else:
+                break
+        if steps:
+            self._chat("调了：" + "，".join(steps))
+        final = (rec.get("metrics") or {}).get("sharp", 0.0)
+        if final > base * 1.10:
+            self._chat(f"清晰度 {base:.0f} → {final:.0f}，清楚了")
+        else:
+            self._chat(f"调了快门没换来明显改善（{base:.0f} → {final:.0f}）：可能没对上焦——用 🔍 放大到 5x/10x 手动对一下，"
+                       f"或者拿稳/上脚架")
+        self._refresh_status()
 
     # ---------------- 布局（窗口尺码 → 机背缩放 + 液晶区） ----------------
     def _on_configure(self, e):
@@ -446,6 +835,12 @@ class App:
 
     def _show_status(self, st: dict):
         self.status = dict(st)
+        model = self.status.get("cameramodel") or ""
+        try:
+            self.lbl_conn.configure(text=("相机：" + model) if model else "相机：未连接",
+                                    fg="#7fc98a" if model else "#c98a7f")
+        except Exception:
+            pass
         self._rebuild_pages()
         self._publish_snap()
 
@@ -504,6 +899,8 @@ class App:
         try:
             if snap.get("mode") == "menu":
                 im = p5.render_menu(w, h, snap)
+            elif snap.get("mode") == "review":
+                im = p5.render_play(w, h, snap, self._review_im)
             elif snap.get("mode") == "play":
                 im = p5.render_play(w, h, snap, self.play.get("im"))
             else:
@@ -548,6 +945,11 @@ class App:
             si = min(max(self.menu.get("sel", 0), 0), max(0, len(rows) - 1))
             if rows:
                 rows[si]["value"] = str(self.menu["pending"])
+        play_view = {"name": self.play.get("name", ""), "info": self.play.get("info", 0),
+                     "index": self.play.get("index", 0), "count": len(self.play.get("files", [])),
+                     "exif": self.play.get("exif", {})}
+        if self.mode == "review" and self.review:
+            play_view = {"name": self.review.get("name", ""), "info": 1, "index": 0, "count": 0, "exif": {}}
         self.snap = {
             "mode": self.mode,
             "status": dict(self.status),
@@ -557,9 +959,7 @@ class App:
             "zoom": self.zoom,
             "pages": pages,
             "menu": dict(self.menu),
-            "play": {"name": self.play.get("name", ""), "info": self.play.get("info", 0),
-                     "index": self.play.get("index", 0), "count": len(self.play.get("files", [])),
-                     "exif": self.play.get("exif", {})},
+            "play": play_view,
         }
         self._dirty = True
 
@@ -1092,16 +1492,7 @@ class App:
         c = self.console
 
         def go():
-            for attempt in range(2):
-                try:
-                    p = c.shoot()
-                    break
-                except Exception:
-                    if attempt == 1:
-                        raise
-                    time.sleep(0.8)
-            self.ui(self.say, f"✓ 已拍：{p}")
-            self._files_cache = ([], 0.0)
+            self._shot_measure(c)
             self._refresh_status()
         self._enqueue("call", fn=go)
 
@@ -1339,6 +1730,11 @@ class App:
             if not getattr(self, "_draw_err", None):
                 self._draw_err = True
                 self.say(f"✗ 贴图出错：{type(e).__name__}: {e}")
+        # 图像确认结束 → 回实时取景
+        if self.mode == "review" and self.review is not None and time.time() >= self.review.get("until", 0):
+            self.review = None
+            self.mode = "live"
+            self._publish_snap()
         self.root.after(12, self._pump)
 
     def on_close(self):
@@ -1374,7 +1770,22 @@ def _become_foreground_app(root):
         pass
 
 
+def _ensure_tk():
+    """macOS 26 上 Apple 自带的 Tk 8.5（/usr/bin/python3）画出来是一整块白板 → 自动换到 Tk 9 的 venv python。"""
+    try:
+        import tkinter as _tk
+        ver = float(_tk.TkVersion)
+    except Exception:
+        ver = 0.0
+    if ver >= 8.6 or os.environ.get("FENGNIAO_TK_REEXEC"):
+        return
+    if os.path.exists(GUI_PY) and os.path.realpath(sys.executable) != os.path.realpath(GUI_PY):
+        env = dict(os.environ, FENGNIAO_TK_REEXEC="1")
+        os.execve(GUI_PY, [GUI_PY, os.path.abspath(__file__)] + sys.argv[1:], env)
+
+
 def main():
+    _ensure_tk()
     root = tk.Tk()
     try:
         root.tk.call("tk", "scaling", 1.4)

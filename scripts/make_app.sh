@@ -26,7 +26,10 @@ cat > "$APP/Contents/MacOS/launcher" <<'LAUNCH'
 #!/bin/bash
 # 风鸟摄影助手.app 启动器：开 Tkinter 图形界面（优先用仓库里最新代码，没有就用 app 内置副本）
 DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
+# macOS 26 上 Apple 自带 Tk 8.5（/usr/bin/python3）画出来是一整块白板 → 优先用装了 Tk 9 的 venv
 PY=/usr/bin/python3
+VENV_PY="$HOME/.hermes/venvs/fengniao-gui/bin/python"
+if [ -x "$VENV_PY" ] && "$VENV_PY" -c 'import tkinter, PIL, numpy, gphoto2' >/dev/null 2>&1; then PY="$VENV_PY"; fi
 LOG="$HOME/Library/Logs/fengniao-app.log"
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
@@ -39,7 +42,7 @@ fi
 # LaunchServices 起的进程读不了 ~/Library/Python（那边软链到外置卷，被 TCC 拦）→
 # 把 GUI 进程内直接 import 的三个包（numpy/PIL/gphoto2）拷进 app 自带 pydeps
 PYDEPS="$DIR/py/pydeps"
-if [ -d "$PYDEPS" ]; then export PYTHONPATH="$PYDEPS${PYTHONPATH:+:$PYTHONPATH}"; fi
+if [ "$PY" = "/usr/bin/python3" ] && [ -d "$PYDEPS" ]; then export PYTHONPATH="$PYDEPS${PYTHONPATH:+:$PYTHONPATH}"; fi
 if [ -f "$HOME/projects/fengniao-photography/fengniao/gui.py" ]; then
   export FENGNIAO_HOME="$HOME/projects/fengniao-photography"
   exec "$PY" "$FENGNIAO_HOME/fengniao/gui.py"

@@ -167,6 +167,19 @@ scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影助手.app（Tkint
 - 风鸟自己的功能都在 `MENU → 风鸟` 页：画质优先/普通测光、连拍、BULB、延时、对焦辅助、构图评分、存预览、
   曝光分析、出片、堆栈、预设、诊断、真机冒烟、网页控制台、终端菜单、重连相机（要独占相机的会先释放 GUI 会话再开终端窗口）
 - 快捷键：空格 拍 · +/- 缩放 · 0 全幅 · F11 全屏 · F9 机背/仅液晶 · M 菜单 · I 显示 · P 回放 · 回车 SET · 方向键 转盘 · Esc 退全屏
+- 拍完液晶上会做 2.5 秒**图像确认**（把刚拍的成片回显，像 5D2 拍完自动回看）；按 ▶ 可翻最近 300 张
+- 右侧「风鸟 AI」栏：最近拍摄的缩略图（点一下进回放）+ 对话区 + 输入框 + 快捷词（亮一点 / 太亮了 / 有点糊 / 重拍 / 满意）
+  - 用自然语言说「这张有点暗」「有点糊」「调整参数再拍」「满意了」即可：
+    嫌暗/嫌亮 → 按当前档位改曝光补偿（手动档改快门，到顶再改 ISO）→ 再拍 → 读中位亮度，最多 3 轮并把数字回给你；
+    嫌糊 → 手动档加快快门并提 ISO / 半自动档提 ISO 让相机自动加快快门 → 再拍比清晰度（中心拉普拉斯方差），最多 2 轮；
+    判断糊不糊靠的是数字，不猜；仍不行会提示改用 🔍 5x/10x 放大手动对焦
+  - 意图识别先走内置规则（不联网、离线可用）；规则认不出的话再问大模型（可选）：
+    环境变量 `DEEPSEEK_API_KEY`，或 `~/.config/fengniao/ai.json`
+    （`{"provider":"deepseek","api_key":"...","model":"deepseek-chat"}` 或 `{"provider":"ollama","model":"qwen2.5:7b"}`）；
+    都没有就只用规则。侧栏右上角会显示当前用的是哪个大脑
+- **GUI 要 Tk ≥ 8.6**：macOS 26 上 Apple 自带的 Tk 8.5（/usr/bin/python3）画出来是一整块白板；
+  本机建了 `~/.hermes/venvs/fengniao-gui`（Homebrew python3.14 + Tk 9，装了 gphoto2/Pillow/numpy/pyobjc），
+  `gui.py` 启动时发现自己 Tk < 8.6 会自动 `exec` 到那个 venv（可用 `FENGNIAO_GUI_PY` 改路径）
 - 也可以直接 `python3 fengniao/gui.py` 启动；`FENGNIAO_GUI_TEST=8 python3 fengniao/gui.py` 是自检模式（跑 8 秒退出并打印帧数/模式）
 - 代码分工：`fengniao/panel5d2.py` 纯 PIL 渲染（机背底图 / 取景叠层 / 菜单 / 回放 / 点击命中），`fengniao/gui.py` 管事件、状态机、相机会话；有离线测试 `tests/test_panel5d2.py`
 
