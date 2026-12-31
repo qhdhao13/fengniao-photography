@@ -125,8 +125,128 @@ def _stock_reply(intent, amount):
     }.get(intent, "")
 
 
-# ------------------------------------------------------------------ 大模型（可选）
-def _ollama_alive(base="http://127.0.0.1:11434", timeout=0.6) -> bool:
+# ------------------------------------------------------------------ 大模型 / 智能体（agent）
+CONFIG_PATH = os.path.expanduser("~/.config/fengniao/ai.json")
+OLLAMA_BASE = "http://127.0.0.1:11434"
+PROVIDERS = ("auto", "none", "ollama", "deepseek", "openai")
+PROVIDER_LABELS = {
+    "auto": "自动（有 DeepSeek key 用 DeepSeek，否则本机 Ollama）",
+    "none": "规则（不调大模型，离线）",
+    "ollama": "本机 Ollama",
+    "deepseek": "DeepSeek API",
+    "openai": "OpenAI 兼容接口",
+}
+DEFAULT_AGENTS = [
+    {"id": "auto", "name": "风鸟助手（自动）", "provider": "auto", "model": "", "base_url": "",
+     "api_key": "", "persona": ""},
+    {"id": "rules", "name": "规则（离线）", "provider": "none", "model": "", "base_url": "",
+     "api_key": "", "persona": ""},
+]
+
+
+def _norm_agent(d, fallback_id="agent") -> dict:
+    d = d if isinstance(d, dict) else {}
+    pid = str(d.get("id") or fallback_id)
+    prov = str(d.get("provider") or "auto").strip().lower()
+    if prov not in PROVIDERS:
+        prov = "auto"
+    return {"id": pid, "name": str(d.get("name") or pid), "provider": prov,
+            "model": str(d.get("model") or ""), "base_url": str(d.get("base_url") or ""),
+            "api_key": str(d.get("api_key") or ""), "persona": str(d.get("persona") or "")}
+
+
+def load_agents_config() -> dict:
+    """读 ~/.config/fengniao/ai.json：智能体列表 + 当前用哪个（旧格式顶层 provider 自动迁移）。"""
+    raw = {}
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                raw = d
+        except Exception:
+            raw = {}
+    agents = []
+    for i, a in enumerate(raw.get("agents") or []):
+        if isinstance(a, dict):
+            agents.append(_norm_agent(a, "agent%d" % (i + 1)))
+    if not agents and raw.get("provider"):
+        old = _norm_agent(raw, "legacy")
+        old["name"] = "自定义（旧配置）"
+        agents = [old]
+    if not agents:
+        agents = [dict(a) for a in DEFAULT_AGENTS]
+    ids = [a["id"] for a in agents]
+    active = str(raw.get("active_agent") or "")
+    if active not in ids:
+        active = agents[0]["id"]
+    return {"active_agent": active, "agents": agents}
+
+
+def save_agents_config(cfg: dict) -> bool:
+    try:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"active_agent": cfg.get("active_agent", ""), "agents": cfg.get("agents", [])},
+                      fh, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def get_active_agent(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_agents_config()
+    for a in cfg.get("agents", []):
+        if a["id"] == cfg.get("active_agent"):
+            return a
+    return cfg["agents"][0]
+
+
+def set_active_agent(agent_id: str, cfg: dict | None = None) -> dict:
+    cfg = cfg or load_agents_config()
+    if any(a["id"] == agent_id for a in cfg["agents"]):
+        cfg["active_agent"] = agent_id
+        save_agents_config(cfg)
+    return cfg
+
+
+def upsert_agent(agent: dict, cfg: dict | None = None) -> dict:
+    """新增或改一个智能体（按 id 匹配）。"""
+    cfg = cfg or load_agents_config()
+    a = _norm_agent(agent, "agent")
+    if any(x["id"] == a["id"] for x in cfg["agents"]):
+        cfg["agents"] = [a if x["id"] == a["id"] else x for x in cfg["agents"]]
+    else:
+        cfg["agents"].append(a)
+    save_agents_config(cfg)
+    return cfg
+
+
+def delete_agent(agent_id: str, cfg: dict | None = None) -> dict:
+    cfg = cfg or load_agents_config()
+    if len(cfg["agents"]) <= 1:
+        return cfg
+    cfg["agents"] = [a for a in cfg["agents"] if a["id"] != agent_id]
+    if cfg["active_agent"] == agent_id:
+        cfg["active_agent"] = cfg["agents"][0]["id"]
+    save_agents_config(cfg)
+    return cfg
+
+
+def new_agent(existing_ids=()) -> dict:
+    ex = set(existing_ids or ())
+    i = 1
+    while ("agent%d" % i) in ex:
+        i += 1
+    return {"id": "agent%d" % i, "name": "新智能体 %d" % i, "provider": "ollama", "model": "",
+            "base_url": "", "api_key": "", "persona": ""}
+
+
+def _ollama_alive(base: str = OLLAMA_BASE, timeout: float = 0.6) -> bool:
     try:
         with urllib.request.urlopen(base + "/api/tags", timeout=timeout) as r:
             return r.status == 200
@@ -134,43 +254,66 @@ def _ollama_alive(base="http://127.0.0.1:11434", timeout=0.6) -> bool:
         return False
 
 
-def load_llm_config() -> dict:
-    """找能用的对话大脑。返回 {"provider": "deepseek"|"ollama"|"none", ...}。"""
-    cfg = {"provider": "none"}
-    path = os.path.expanduser("~/.config/fengniao/ai.json")
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-            if isinstance(d, dict):
-                cfg.update({k: v for k, v in d.items() if v})
-        except Exception:
-            pass
-    if cfg.get("provider") == "none":
+def ollama_models(base: str = OLLAMA_BASE, timeout: float = 1.5) -> list:
+    """本机 ollama 有哪些模型（给设置界面下拉用）。"""
+    try:
+        with urllib.request.urlopen(base + "/api/tags", timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        return [str(m.get("name")) for m in (d.get("models") or []) if m.get("name")]
+    except Exception:
+        return []
+
+
+def _chat_base(base: str) -> str:
+    b = (base or "").strip().rstrip("/")
+    if not b:
+        return ""
+    if b.endswith("/chat/completions"):
+        return b
+    return b + "/chat/completions"
+
+
+def resolve_agent(agent: dict) -> dict:
+    """智能体 → llm_chat 能吃的 cfg（原 agent 放在 cfg["agent"] 里，界面显示名字用）。"""
+    a = _norm_agent(agent or {})
+    p = a["provider"]
+    if p == "none":
+        return {"provider": "none", "agent": a}
+    if p == "auto":
         key = os.environ.get("DEEPSEEK_API_KEY") or ""
         if key:
-            cfg = {"provider": "deepseek", "api_key": key,
-                   "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-                   "model": os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")}
-        elif _ollama_alive():
-            cfg = {"provider": "ollama", "url": "http://127.0.0.1:11434/api/chat",
-                   "model": os.environ.get("FENGNIAO_AI_OLLAMA_MODEL", "qwen2.5:7b")}
-    if cfg.get("provider") == "deepseek":
-        cfg.setdefault("base_url", "https://api.deepseek.com")
-        cfg.setdefault("model", "deepseek-chat")
-    elif cfg.get("provider") == "ollama":
-        cfg.setdefault("url", "http://127.0.0.1:11434/api/chat")
-        cfg.setdefault("model", "qwen2.5:7b")
-    return cfg
+            return {"provider": "deepseek", "api_key": key,
+                    "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+                    "model": a["model"] or os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"), "agent": a}
+        if _ollama_alive():
+            return {"provider": "ollama", "url": a["base_url"] or (OLLAMA_BASE + "/api/chat"),
+                    "model": a["model"] or os.environ.get("FENGNIAO_AI_OLLAMA_MODEL", "qwen2.5:7b"), "agent": a}
+        return {"provider": "none", "agent": a}
+    if p == "ollama":
+        return {"provider": "ollama", "url": a["base_url"] or (OLLAMA_BASE + "/api/chat"),
+                "model": a["model"] or "qwen2.5:7b", "agent": a}
+    env_key = "DEEPSEEK_API_KEY" if p == "deepseek" else "OPENAI_API_KEY"
+    base = a["base_url"] or ("https://api.deepseek.com" if p == "deepseek" else "")
+    return {"provider": p, "base_url": base, "api_key": a["api_key"] or os.environ.get(env_key, ""),
+            "model": a["model"] or ("deepseek-chat" if p == "deepseek" else ""), "agent": a}
+
+
+def load_llm_config() -> dict:
+    """兼容老接口：返回「当前智能体」解析出来的 llm cfg。"""
+    return resolve_agent(get_active_agent())
 
 
 def llm_brain_name(cfg: dict) -> str:
-    p = (cfg or {}).get("provider", "none")
-    if p == "deepseek":
-        return "DeepSeek " + str((cfg or {}).get("model", ""))
-    if p == "ollama":
-        return "本地 " + str((cfg or {}).get("model", ""))
-    return "规则匹配（没找到大模型）"
+    cfg = cfg or {}
+    a = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else None
+    p = cfg.get("provider", "none")
+    model = str(cfg.get("model", "") or "")
+    if p == "none":
+        return (a["name"] + " · 规则") if a else "规则匹配（没找到大模型）"
+    disp = {"ollama": "本地", "deepseek": "DeepSeek", "openai": "OpenAI", "none": "规则"}.get(p, p)
+    if a:
+        return ("%s · %s %s" % (a["name"], disp, model)).strip()
+    return ("%s %s" % (disp, model)).strip()
 
 
 def _post_json(url: str, payload: dict, headers=None, timeout: float = 20.0) -> dict:
@@ -190,15 +333,19 @@ reply: 一句中文回话；问参数或问建议就照给的上下文说，不�
 
 
 def llm_chat(cfg: dict, system: str, user: str, timeout: float = 20.0):
-    """调大模型，返回文本（可能失败返回 None）。"""
+    """调大模型，返回文本（可能失败返回 None）。deepseek / openai 都走 OpenAI 兼容 /chat/completions。"""
     p = (cfg or {}).get("provider")
     try:
-        if p == "deepseek":
-            base = str(cfg.get("base_url") or "https://api.deepseek.com").rstrip("/")
-            r = _post_json(base + "/chat/completions",
-                           {"model": cfg.get("model", "deepseek-chat"), "temperature": 0.2,
-                            "messages": [{"role": "system", "content": system},
-                                         {"role": "user", "content": user}]},
+        if p in ("deepseek", "openai"):
+            base = _chat_base(cfg.get("base_url") or ("https://api.deepseek.com" if p == "deepseek" else ""))
+            if not base:
+                return None
+            model = cfg.get("model") or ("deepseek-chat" if p == "deepseek" else "")
+            if not model:
+                return None
+            r = _post_json(base, {"model": model, "temperature": 0.2,
+                                  "messages": [{"role": "system", "content": system},
+                                               {"role": "user", "content": user}]},
                            headers={"Authorization": "Bearer " + str(cfg.get("api_key", ""))},
                            timeout=timeout)
             return r["choices"][0]["message"]["content"]
@@ -246,7 +393,11 @@ def interpret(text: str, ctx: dict | None = None, cfg: dict | None = None) -> di
         if last:
             brief += (f"上一张成片：中位亮度 {last.get('median', 0):.2f} 高光溢出 {last.get('clip_hi', 0) * 100:.1f}% "
                       f"清晰度 {last.get('sharp', 0):.0f}\n")
-        out = _parse_llm_json(llm_chat(cfg, _SYSTEM, brief + "用户说：" + str(text)))
+        persona = ""
+        a = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else None
+        if a and a.get("persona"):
+            persona = "\n额外要求（这个智能体的设定）：" + str(a["persona"])
+        out = _parse_llm_json(llm_chat(cfg, _SYSTEM + persona, brief + "用户说：" + str(text)))
         if isinstance(out, dict):
             it = str(out.get("intent") or "").strip().lower()
             am = str(out.get("amount") or "").strip().lower()
@@ -256,7 +407,6 @@ def interpret(text: str, ctx: dict | None = None, cfg: dict | None = None) -> di
                     am = "normal"
                 return {"intent": it, "amount": am, "reply": rp or _stock_reply(it, am),
                         "source": cfg.get("provider", "llm")}
-        # 大模型没给出可用 JSON → 它至少可能回了一句自然语言，拿来当回复
         return {"intent": "chat", "amount": "normal", "reply": "没太听懂，我按字面没法判断。" + _HELP,
                 "source": cfg.get("provider", "llm")}
     return {"intent": "help", "amount": "normal", "reply": _HELP, "source": "fallback"}

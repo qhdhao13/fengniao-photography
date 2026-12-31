@@ -173,10 +173,13 @@ scripts/make_app.sh        # 在 ~/Desktop 生成 风鸟摄影助手.app（Tkint
     嫌暗/嫌亮 → 按当前档位改曝光补偿（手动档改快门，到顶再改 ISO）→ 再拍 → 读中位亮度，最多 3 轮并把数字回给你；
     嫌糊 → 手动档加快快门并提 ISO / 半自动档提 ISO 让相机自动加快快门 → 再拍比清晰度（中心拉普拉斯方差），最多 2 轮；
     判断糊不糊靠的是数字，不猜；仍不行会提示改用 🔍 5x/10x 放大手动对焦
-  - 意图识别先走内置规则（不联网、离线可用）；规则认不出的话再问大模型（可选）：
-    环境变量 `DEEPSEEK_API_KEY`，或 `~/.config/fengniao/ai.json`
-    （`{"provider":"deepseek","api_key":"...","model":"deepseek-chat"}` 或 `{"provider":"ollama","model":"qwen2.5:7b"}`）；
-    都没有就只用规则。侧栏右上角会显示当前用的是哪个大脑
+  - 意图识别先走内置规则（不联网、离线可用）；规则认不出的话再问大模型（可选）
+  - 侧栏右上「设置」→ 智能体（agent）与模型：可以建多个 agent，每个选
+    类型（自动 / 规则·离线 / 本机 Ollama / DeepSeek API / OpenAI 兼容接口）、模型名、
+    Base URL、API Key、人格提示（额外系统提示词），有「列出本机 ollama 模型」「保存」「保存并设为当前」
+    「测试连接」「删除」；`★` 是当前正在用的，侧栏标题栏显示「名字 · 大脑 模型」
+    配置存 `~/.config/fengniao/ai.json`（文件权限 600，旧的单条 `{"provider":...}` 格式会自动迁移成智能体）
+    环境变量 `DEEPSEEK_API_KEY` 也能被「自动」类型用上（有 key 用 DeepSeek，否则本机 Ollama，都没有就只用规则）
 - **GUI 要 Tk ≥ 8.6**：macOS 26 上 Apple 自带的 Tk 8.5（/usr/bin/python3）画出来是一整块白板；
   本机建了 `~/.hermes/venvs/fengniao-gui`（Homebrew python3.14 + Tk 9，装了 gphoto2/Pillow/numpy/pyobjc），
   `gui.py` 启动时发现自己 Tk < 8.6 会自动 `exec` 到那个 venv（可用 `FENGNIAO_GUI_PY` 改路径）

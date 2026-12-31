@@ -159,5 +159,104 @@ class TestLlmConfig(unittest.TestCase):
         self.assertIn(cfg["provider"], ("deepseek", "ollama", "none"))
 
 
+class TestAgentsConfig(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp(prefix="ai_cfg_")
+        self.old_path = ai.CONFIG_PATH
+        ai.CONFIG_PATH = os.path.join(self.tmpdir, "ai.json")
+
+    def tearDown(self):
+        ai.CONFIG_PATH = self.old_path
+
+    def test_defaults_when_no_file(self):
+        cfg = ai.load_agents_config()
+        self.assertTrue(cfg["agents"])
+        self.assertEqual(cfg["active_agent"], cfg["agents"][0]["id"])
+        self.assertIn("auto", [a["id"] for a in cfg["agents"]])
+
+    def test_legacy_flat_config_migrates(self):
+        import json
+        with open(ai.CONFIG_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"provider": "deepseek", "api_key": "sk-test", "model": "deepseek-chat"}, fh)
+        cfg = ai.load_agents_config()
+        self.assertEqual(len(cfg["agents"]), 1)
+        a = cfg["agents"][0]
+        self.assertEqual(a["provider"], "deepseek")
+        self.assertEqual(a["api_key"], "sk-test")
+        self.assertEqual(cfg["active_agent"], a["id"])
+
+    def test_upsert_active_delete_roundtrip(self):
+        cfg = ai.load_agents_config()
+        a = {"id": "agent1", "name": "测光师", "provider": "ollama", "model": "qwen3:14b",
+             "base_url": "", "api_key": "", "persona": "只谈曝光"}
+        cfg = ai.upsert_agent(a, cfg)
+        self.assertEqual(len(cfg["agents"]), 3)
+        cfg = ai.set_active_agent("agent1", cfg)
+        self.assertEqual(ai.get_active_agent(cfg)["name"], "测光师")
+        # 重读文件也还在
+        cfg2 = ai.load_agents_config()
+        self.assertEqual(cfg2["active_agent"], "agent1")
+        self.assertEqual(ai.get_active_agent(cfg2)["model"], "qwen3:14b")
+        self.assertEqual(ai.get_active_agent(cfg2)["persona"], "只谈曝光")
+        # 改同 id 不新增
+        a["model"] = "qwen3:14b-instruct"
+        cfg = ai.upsert_agent(a, cfg)
+        self.assertEqual(len(cfg["agents"]), 3)
+        self.assertEqual(ai.get_active_agent(cfg)["model"], "qwen3:14b-instruct")
+        # 删掉当前 agent → 自动换到剩下的第一个
+        cfg = ai.delete_agent("agent1", cfg)
+        self.assertNotIn("agent1", [x["id"] for x in cfg["agents"]])
+        self.assertNotEqual(cfg["active_agent"], "agent1")
+
+    def test_delete_last_keeps_one(self):
+        cfg = {"active_agent": "only", "agents": [ai._norm_agent({"id": "only", "name": "唯一"})]}
+        cfg2 = ai.delete_agent("only", cfg)
+        self.assertEqual(len(cfg2["agents"]), 1)
+
+    def test_new_agent_ids_unique(self):
+        a = ai.new_agent(["agent1", "agent2"])
+        self.assertEqual(a["id"], "agent3")
+
+    def test_resolve_agent_providers(self):
+        r = ai.resolve_agent({"id": "r", "name": "规则", "provider": "none"})
+        self.assertEqual(r["provider"], "none")
+        r = ai.resolve_agent({"id": "o", "name": "本地", "provider": "ollama", "model": "qwen3:14b"})
+        self.assertEqual(r["provider"], "ollama")
+        self.assertEqual(r["model"], "qwen3:14b")
+        self.assertTrue(r["url"].endswith("/api/chat"))
+        r = ai.resolve_agent({"id": "d", "name": "DS", "provider": "deepseek", "api_key": "sk-x"})
+        self.assertEqual(r["provider"], "deepseek")
+        self.assertEqual(r["base_url"], "https://api.deepseek.com")
+        self.assertEqual(r["model"], "deepseek-chat")
+        r = ai.resolve_agent({"id": "x", "name": "X", "provider": "openai", "model": "gpt-x",
+                              "base_url": "http://localhost:1234/v1", "api_key": "k"})
+        self.assertEqual(r["provider"], "openai")
+        self.assertEqual(r["base_url"], "http://localhost:1234/v1")
+        self.assertEqual(ai.llm_brain_name(r), "X · OpenAI gpt-x")
+        self.assertEqual(ai._chat_base("http://localhost:1234/v1"), "http://localhost:1234/v1/chat/completions")
+
+    def test_persona_goes_into_system_prompt(self):
+        captured = {}
+        orig = ai.llm_chat
+        try:
+            def fake(cfg, system, user, timeout=20):
+                captured["system"] = system
+                return '{"intent":"chat","amount":"normal","reply":"收到"}'
+            ai.llm_chat = fake
+            cfg = ai.resolve_agent({"id": "p", "name": "测光师", "provider": "ollama",
+                                    "model": "qwen2.5:7b", "persona": "只谈曝光"})
+            ai.interpret("今天拍得怎么样啊", {"status": {"iso": "400"}}, cfg=cfg)
+            self.assertIn("只谈曝光", captured.get("system", ""))
+        finally:
+            ai.llm_chat = orig
+
+
+class TestOllamaModels(unittest.TestCase):
+    def test_ollama_models_never_raises(self):
+        models = ai.ollama_models()
+        self.assertIsInstance(models, list)
+
+
 if __name__ == "__main__":
     unittest.main()

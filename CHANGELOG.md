@@ -1,5 +1,20 @@
 # Changelog
 
+## 未发布 — 风鸟 AI 可选智能体 / 配模型（2026-12-31）
+
+- `ai.py` 配置升级为「智能体（agent）列表 + 当前用哪个」：`load_agents_config / save_agents_config / get_active_agent /
+  set_active_agent / upsert_agent / delete_agent / new_agent`；每个 agent = 名字 + provider
+  (`auto|none|ollama|deepseek|openai`) + model + base_url + api_key + persona
+  - 旧的顶层 `{"provider": "deepseek", ...}` 配置自动迁移成单个 agent；旧 `load_llm_config()` 保留（解析当前 agent）
+  - `resolve_agent(agent)` 把 agent 翻成 llm_chat 的 cfg（`auto` = 有 DEEPSEEK_API_KEY 用 DeepSeek，否则本机 ollama，否则规则）；
+    `llm_chat` 支持 openai 兼容（base_url + /chat/completions）；`interpret` 把 agent.persona 拼进系统提示
+  - `ollama_models()` 列本机 ollama 模型（给设置界面的下拉）
+  - 配置存 `~/.config/fengniao/ai.json`，写时 chmod 600
+- `gui.py` 侧栏标题栏加「设置」→ 「风鸟 AI · 智能体与模型」窗口：左边智能体列表（★=当前）/新建/删除，
+  右边 名字 / 类型下拉 / 模型（+列出本机 ollama 模型）/ Base URL / API Key（掩码）/ 人格提示，
+  按钮 保存 / 保存并设为当前 / 测试连接 / 关闭；测试连接走后台线程不卡界面；切换后侧栏实时刷新「名字 · 大脑 模型」
+- 测试 117 → 125（`tests/test_ai.py` +8：默认值/旧格式迁移/增改删+切换/解析各 provider/persona 进系统提示）
+
 ## 未发布 — 白屏修复（Tk 8.5）+ 风鸟 AI 对话/最近照片/图像确认（2026-12-31）
 
 - **白板 bug**：macOS 26 上 Apple 自带 Tk 8.5（/usr/bin/python3）窗口画出来全白（连 canvas 绿色都看不见，`screencapture -l` 验过）；

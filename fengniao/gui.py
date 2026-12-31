@@ -33,7 +33,7 @@ import time
 from collections import deque
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 try:
     from PIL import Image, ImageTk
@@ -276,9 +276,11 @@ class App:
         tk.Label(head, text="风鸟 AI", bg="#111316", fg="#e8edf2",
                  font=("Hiragino Sans GB", 16, "bold")).pack(side="left")
         self._ai_cfg = ai_mod.load_llm_config()
+        self._flat_btn(head, "设置", self._open_ai_settings, font=("Hiragino Sans GB", 11),
+                       padx=6, pady=2).pack(side="right")
         self.lbl_brain = tk.Label(head, text=ai_mod.llm_brain_name(self._ai_cfg), bg="#111316", fg="#7c838b",
                                   font=("Hiragino Sans GB", 11))
-        self.lbl_brain.pack(side="right")
+        self.lbl_brain.pack(side="right", padx=(0, 6))
         self.lbl_conn = tk.Label(side, text="相机：连接中…", bg="#111316", fg="#98a2b3", anchor="w",
                                  font=("Hiragino Sans GB", 11))
         self.lbl_conn.pack(fill="x", padx=12)
@@ -319,6 +321,220 @@ class App:
 
         self._chat_add("sys", "可以打字，也可以点下面的快捷词。例：这张有点暗 / 有点糊 / 调整参数再拍… / 满意了")
         self._update_thumb()
+
+    # ---------------- AI 智能体 / 模型 设置 ----------------
+    def _ai_refresh_brain(self):
+        try:
+            self._ai_cfg = ai_mod.load_llm_config()
+            self.lbl_brain.configure(text=ai_mod.llm_brain_name(self._ai_cfg))
+        except Exception:
+            pass
+
+    def _open_ai_settings(self):
+        win = getattr(self, "_ai_win", None)
+        try:
+            if win is not None and win.winfo_exists():
+                win.lift()
+                return
+        except Exception:
+            pass
+        win = tk.Toplevel(self.root)
+        win.title("风鸟 AI · 智能体与模型")
+        win.geometry("720x660")
+        win.configure(bg="#111316")
+        self._ai_win = win
+        self._ai_cfg_edit = ai_mod.load_agents_config()
+        try:
+            win.protocol("WM_DELETE_WINDOW", self._ai_close_win)
+        except Exception:
+            pass
+
+        left = tk.Frame(win, bg="#111316")
+        left.pack(side="left", fill="y", padx=(12, 6), pady=12)
+        tk.Label(left, text="智能体（agent）", bg="#111316", fg="#7c838b",
+                 font=("Hiragino Sans GB", 11)).pack(anchor="w")
+        lb = tk.Listbox(left, width=20, height=18, bg="#0c0d0f", fg="#d6dbe1", selectbackground="#2b6cb0",
+                        selectforeground="#ffffff", relief="flat", highlightthickness=0,
+                        font=("Hiragino Sans GB", 12), activestyle="none", exportselection=False)
+        lb.pack(fill="y", expand=True, pady=(4, 6))
+        self._ai_lb = lb
+        row = tk.Frame(left, bg="#111316")
+        row.pack(fill="x")
+        self._flat_btn(row, "新建", self._ai_new_agent, font=("Hiragino Sans GB", 11)).pack(side="left")
+        self._flat_btn(row, "删除", self._ai_del_agent, font=("Hiragino Sans GB", 11)).pack(side="left", padx=4)
+        tk.Label(left, text="★ = 当前正在用", bg="#111316", fg="#5d6268",
+                 font=("Hiragino Sans GB", 10)).pack(anchor="w", pady=(6, 0))
+
+        right = tk.Frame(win, bg="#111316")
+        right.pack(side="left", fill="both", expand=True, padx=(6, 12), pady=12)
+
+        def add_label(txt):
+            tk.Label(right, text=txt, bg="#111316", fg="#98a2b3", font=("Hiragino Sans GB", 11),
+                     anchor="w", justify="left", wraplength=440).pack(fill="x", pady=(8, 2))
+
+        add_label("名字")
+        e_name = tk.Entry(right, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat",
+                          font=("Hiragino Sans GB", 12))
+        e_name.pack(fill="x", ipady=4)
+        add_label("类型（这个智能体用哪个大脑）")
+        cb_prov = ttk.Combobox(right, state="readonly", font=("Hiragino Sans GB", 12),
+                               values=[ai_mod.PROVIDER_LABELS[p] for p in ai_mod.PROVIDERS])
+        cb_prov.pack(fill="x")
+        add_label("模型（ollama：qwen2.5:7b / qwen3:14b…；deepseek：deepseek-chat；openai 兼容：接口上的模型名）")
+        rowm = tk.Frame(right, bg="#111316")
+        rowm.pack(fill="x")
+        cb_model = ttk.Combobox(rowm, font=("Hiragino Sans GB", 12))
+        cb_model.pack(side="left", fill="x", expand=True)
+        self._flat_btn(rowm, "列出本机 ollama 模型", self._ai_list_models,
+                       font=("Hiragino Sans GB", 11), padx=6, pady=2).pack(side="left", padx=(6, 0))
+        add_label("接口地址 Base URL（ollama 留空 = http://127.0.0.1:11434；deepseek 留空 = 官方；openai 兼容写到 /v1）")
+        e_base = tk.Entry(right, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat",
+                          font=("Hiragino Sans GB", 12))
+        e_base.pack(fill="x", ipady=4)
+        add_label("API Key（本机 ollama 不用填；存在 ~/.config/fengniao/ai.json，文件权限 600）")
+        e_key = tk.Entry(right, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat", show="●",
+                         font=("Hiragino Sans GB", 12))
+        e_key.pack(fill="x", ipady=4)
+        add_label("人格 / 额外系统提示（可选。例：只关心曝光；说话简短）")
+        t_per = tk.Text(right, height=3, bg="#1b1f24", fg="#e8edf2", insertbackground="#ffffff", relief="flat",
+                        font=("Hiragino Sans GB", 12), wrap="word")
+        t_per.pack(fill="x")
+
+        brow = tk.Frame(right, bg="#111316")
+        brow.pack(fill="x", pady=(12, 4))
+        self._flat_btn(brow, "保存", self._ai_save_agent, bg="#2b6cb0", fg="#ffffff",
+                       font=("Hiragino Sans GB", 12)).pack(side="left", padx=(0, 6), ipady=3)
+        self._flat_btn(brow, "保存并设为当前", self._ai_set_active, bg="#2f855a", fg="#ffffff",
+                       font=("Hiragino Sans GB", 12)).pack(side="left", padx=(0, 6), ipady=3)
+        self._flat_btn(brow, "测试连接", self._ai_test_agent,
+                       font=("Hiragino Sans GB", 12)).pack(side="left", padx=(0, 6), ipady=3)
+        self._flat_btn(brow, "关闭", self._ai_close_win, font=("Hiragino Sans GB", 12)).pack(side="left", ipady=3)
+        lbl_res = tk.Label(right, text="", bg="#111316", fg="#7c838b", font=("Hiragino Sans GB", 11),
+                           anchor="w", justify="left", wraplength=440)
+        lbl_res.pack(fill="x", pady=(8, 0))
+        self._ai_fields = {"name": e_name, "prov": cb_prov, "model": cb_model, "base": e_base,
+                           "key": e_key, "persona": t_per}
+        self._ai_res = lbl_res
+        lb.bind("<<ListboxSelect>>", lambda e: self._ai_on_select())
+        self._ai_refresh_list(select_id=self._ai_cfg_edit["active_agent"])
+
+    def _ai_close_win(self):
+        try:
+            self._ai_win.destroy()
+        except Exception:
+            pass
+        self._ai_win = None
+
+    def _ai_refresh_list(self, select_id=None):
+        cfg = self._ai_cfg_edit
+        lb = self._ai_lb
+        lb.delete(0, "end")
+        self._ai_ids = []
+        for a in cfg["agents"]:
+            star = "★ " if a["id"] == cfg["active_agent"] else "    "
+            lb.insert("end", star + a["name"])
+            self._ai_ids.append(a["id"])
+        idx = self._ai_ids.index(select_id) if select_id in self._ai_ids else 0
+        lb.selection_clear(0, "end")
+        lb.selection_set(idx)
+        lb.see(idx)
+        self._ai_load_agent(self._ai_ids[idx])
+
+    def _ai_on_select(self):
+        sel = self._ai_lb.curselection()
+        if sel and sel[0] < len(self._ai_ids):
+            self._ai_load_agent(self._ai_ids[sel[0]])
+
+    def _ai_load_agent(self, agent_id):
+        a = next((x for x in self._ai_cfg_edit["agents"] if x["id"] == agent_id), None)
+        if not a:
+            return
+        self._ai_cur_id = agent_id
+        f = self._ai_fields
+        for key, name in (("name", "name"), ("model", "model"), ("base", "base_url"), ("key", "api_key")):
+            w = f[key]
+            w.delete(0, "end")
+            w.insert(0, a.get(name, ""))
+        f["prov"].set(ai_mod.PROVIDER_LABELS.get(a.get("provider", "auto"), ai_mod.PROVIDER_LABELS["auto"]))
+        f["persona"].delete("1.0", "end")
+        f["persona"].insert("1.0", a.get("persona", ""))
+        active = "● 当前正在用这个智能体" if agent_id == self._ai_cfg_edit["active_agent"] else ""
+        self._ai_res.configure(text=active)
+
+    def _ai_agent_from_form(self):
+        f = self._ai_fields
+        label = f["prov"].get()
+        prov = "auto"
+        for code, lab in ai_mod.PROVIDER_LABELS.items():
+            if lab == label:
+                prov = code
+                break
+        return {"id": getattr(self, "_ai_cur_id", "agent"), "name": f["name"].get().strip() or "未命名",
+                "provider": prov, "model": f["model"].get().strip(), "base_url": f["base"].get().strip(),
+                "api_key": f["key"].get().strip(), "persona": f["persona"].get("1.0", "end").strip()}
+
+    def _ai_save_agent(self):
+        a = self._ai_agent_from_form()
+        self._ai_cfg_edit = ai_mod.upsert_agent(a, self._ai_cfg_edit)
+        self._ai_refresh_list(select_id=a["id"])
+        self._ai_refresh_brain()
+        self._ai_res.configure(text=f"已保存：{a['name']}")
+
+    def _ai_set_active(self):
+        a = self._ai_agent_from_form()
+        self._ai_cfg_edit = ai_mod.upsert_agent(a, self._ai_cfg_edit)
+        self._ai_cfg_edit = ai_mod.set_active_agent(a["id"], self._ai_cfg_edit)
+        self._ai_refresh_list(select_id=a["id"])
+        self._ai_refresh_brain()
+        self._ai_res.configure(text=f"当前智能体已切到：{a['name']}")
+        self._chat_add("sys", f"（已切换智能体：{a['name']}）")
+
+    def _ai_new_agent(self):
+        a = ai_mod.new_agent([x["id"] for x in self._ai_cfg_edit["agents"]])
+        self._ai_cfg_edit["agents"].append(a)
+        self._ai_refresh_list(select_id=a["id"])
+        self._ai_res.configure(text="新建了智能体，填好模型点「保存」或「保存并设为当前」")
+
+    def _ai_del_agent(self):
+        cur = getattr(self, "_ai_cur_id", None)
+        if not cur or len(self._ai_cfg_edit["agents"]) <= 1:
+            self._ai_res.configure(text="至少留一个智能体")
+            return
+        self._ai_cfg_edit = ai_mod.delete_agent(cur, self._ai_cfg_edit)
+        self._ai_refresh_list(select_id=self._ai_cfg_edit["active_agent"])
+        self._ai_refresh_brain()
+        self._ai_res.configure(text="已删除")
+
+    def _ai_list_models(self):
+        names = ai_mod.ollama_models()
+        if names:
+            self._ai_fields["model"]["values"] = names
+            self._ai_res.configure(text="本机 ollama 模型：" + "、".join(names[:8]))
+        else:
+            self._ai_res.configure(text="没连上本机 ollama（或没装模型）")
+
+    def _ai_test_agent(self):
+        a = self._ai_agent_from_form()
+        cfg = ai_mod.resolve_agent(a)
+        if cfg.get("provider") == "none":
+            self._ai_res.configure(text="这个智能体是「规则」模式，不调大模型，不用测")
+            return
+        self._ai_res.configure(text="正在测试连接…")
+
+        def work():
+            out = ai_mod.llm_chat(cfg, '只输出 JSON：{"intent":"help","amount":"normal","reply":"ok"}',
+                                  "你好，测试一下", timeout=20)
+
+            def show():
+                try:
+                    if out:
+                        self._ai_res.configure(text="✓ 通了：" + str(out).replace("\n", " ")[:160])
+                    else:
+                        self._ai_res.configure(text="✗ 没通（看模型名 / 地址 / key / 网络）")
+                except Exception:
+                    pass
+            self.ui(show)
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_entry_return(self, e):
         self.ai_submit()
