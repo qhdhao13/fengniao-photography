@@ -19,6 +19,21 @@
   另用假 Session+Console 跑过 Tk 状态机（转盘改光圈、SET 编辑、翻页签、回放读真图、F9 仅液晶）
 - 未真机验证：相机没接（doctor 看不到佳能设备），只做了离线 + 假相机会话验证
 
+## 未发布 — 5D2 真机验证那一轮修的问题（2026-12-31）
+
+- `eosrpc.Session.status()` 补 `imageformat`（5D2 实机画质字段），`webapp.Console.status()` 的 choices
+  多了 `imageformat / exposurecompensation / autoexposuremode`（否则拍摄页三行显示「没有可选值」，画质徽标是「–」）
+- 回放排序改看文件名时间（`shot_YYYYMMDD_HHMMSS`）：5D2 回传文件的 mtime 会被机身时钟带成 2000-01-01，
+  按 mtime 排会把刚拍的排到最后 → 回放显示旧照片
+- 新增 `Session.sync_clock()` / `Console.sync_clock()` + `MENU → 设置 → 机身时钟对时`：
+  5D2 常回 2000-01-01（EXIF/回放日期都不对）。坑：`datetime` 是 GP_WIDGET_DATE（type 8），
+  python-gphoto2 塞不了 struct_time，要直接塞 Unix 时间戳 int。真机实测对完时新照片 EXIF 日期正确
+- worker 主循环：实时取景时 `jobs.get(timeout=0)`（原来 20ms 空等），稳态帧率 5.6 → 28.8fps（真机实测）
+- `FENGNIAO_GUI_TEST` 真机实测：会话连上、液晶显示型号 Canon EOS 5D Mark II、空格拍了一张、
+  菜单 SET 改光圈 4 → 4.5 相机读回 4.5 再改回 4、回放读到 23 张里的最新一张、5x 放大正常
+- 踩坑记录：多次真机测试（拍照 + 中途 kill GUI 进程）会把 5D2 的 PTP 打成 `[-10] Timeout reading from
+  or writing to the port`（USB 里还在但打不开）→ 只能机身断电重启；测试脚本要正常 close，别 kill
+
 ## 未发布 — 改名「风鸟摄影助手」（2026-12-30）
 
 - 桌面 app：风鸟摄影.app → 风鸟摄影助手.app（CFBundleName/DisplayName、窗口标题、启动器 alert 同步改名）

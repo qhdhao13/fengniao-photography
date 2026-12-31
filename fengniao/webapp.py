@@ -170,7 +170,8 @@ class Console:
             st = self.s.status()
             st.update({"sharpness": self.last["sharpness"], "ts": self.last["ts"]})
             st["zoom"] = self.zoom
-            for name in ("shutterspeed", "aperture", "iso"):
+            for name in ("shutterspeed", "aperture", "iso", "imageformat", "exposurecompensation",
+                         "autoexposuremode"):
                 try:
                     st["choices_" + name] = self.s.choices(name)
                 except Exception:
@@ -195,6 +196,10 @@ class Console:
         with self.lock:
             self.s.set(name, value)
             return self.s.get(name)
+
+    def sync_clock(self) -> int:
+        with self.lock:
+            return self.s.sync_clock()
 
     def set_zoom(self, level) -> int:
         level = int(level)

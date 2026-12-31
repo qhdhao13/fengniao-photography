@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -52,6 +53,21 @@ def sharp_of(im) -> float:
     c = a[h // 4: 3 * h // 4, w // 4: 3 * w // 4]
     lap = c[:-2, 1:-1] + c[2:, 1:-1] + c[1:-1, :-2] + c[1:-1, 2:] - 4 * c[1:-1, 1:-1]
     return float(lap.var())
+
+
+def shot_sort_key(name: str, mtime: float = 0.0) -> str:
+    """回放排序键：优先文件名里的时间（shot_20261231_154936）。
+
+    坑：5D2 回传的文件 mtime 会被机身时钟带成 2000-01-01（机身没对时的话），
+    按 mtime 排序会把刚拍的照片排到最后 → 回放看到的是旧照片。
+    """
+    m = re.search(r"(20\d{6})_(\d{6})", name)
+    if m:
+        return m.group(1) + m.group(2)
+    try:
+        return time.strftime("%Y%m%d%H%M%S", time.localtime(mtime or 0))
+    except Exception:
+        return ""
 
 
 def find_project() -> str:
@@ -152,6 +168,10 @@ class App:
         self.snap: dict = {}
         self._dirty = True
         self._press = None
+        self._draw_n = 0
+        self._draw_t = 0.0
+        self._grab_t = 0.0
+        self._rend_t = 0.0
 
         # 窗口布局（设计坐标 → 窗口坐标）
         self._win_px = (1160, 812)
@@ -284,6 +304,20 @@ class App:
         except Exception:
             pass
 
+    def sync_clock(self):
+        if not self._need_session():
+            return
+        c = self.console
+
+        def go():
+            try:
+                ts = c.sync_clock()
+                self.ui(self.say, "✓ 机身时钟已对到 " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)))
+            except Exception as e:
+                self.ui(self.say, f"✗ 机身对时失败：{e}")
+            self._refresh_status()
+        self._enqueue("call", fn=go)
+
     def show_log(self):
         try:
             if self._log_win is not None and self._log_win.winfo_exists():
@@ -320,9 +354,10 @@ class App:
             time.sleep(1.0)
             self._open_session()
         while not self._closing:
-            # 1) 排空命令队列
+            # 1) 排空命令队列（实时取景时 timeout=0：不空等，否则每帧白丢 20ms）
+            live_busy = (self.mode == "live" and self.console is not None)
             try:
-                kind, kw = self.jobs.get(timeout=0.02 if (self.mode == "live" and self.console is not None) else 0.05)
+                kind, kw = self.jobs.get(timeout=0 if live_busy else 0.05)
             except queue.Empty:
                 kind = None
                 kw = {}
@@ -422,6 +457,7 @@ class App:
         snap = self.snap
         if snap.get("mode") != "live":
             return
+        _t0 = time.perf_counter()
         try:
             with c.lock:
                 data = c.s.grab(zoom=self.zoom)
@@ -430,6 +466,7 @@ class App:
             time.sleep(1.5)
             return
         t_grab = time.time()
+        self._grab_t += time.perf_counter() - _t0
         self._grab_n += 1
         try:
             im = Image.open(io.BytesIO(data))
@@ -452,10 +489,12 @@ class App:
         w, h = self._screen_px
         if w < 16 or h < 16:
             return
+        _t1 = time.perf_counter()
         try:
             self._emit(p5.render_live(w, h, snap, im, self._extra))
         except Exception as e:
             self.ui(self.say, f"✗ 渲染出错：{type(e).__name__}: {e}")
+        self._rend_t += time.perf_counter() - _t1
 
     def _render_static(self):
         snap = self.snap
@@ -487,11 +526,14 @@ class App:
         if lat is None or lat["seq"] == self._shown_seq or Image is None or ImageTk is None:
             return
         self._shown_seq = lat["seq"]
+        t0 = time.perf_counter()
         try:
             self._lcd_photo = ImageTk.PhotoImage(lat["im"])
         except Exception:
             return
         self.canvas.itemconfigure(self._lcd_item, image=self._lcd_photo)
+        self._draw_n += 1
+        self._draw_t += time.perf_counter() - t0
 
     # ================================================================ 状态快照（给 worker 渲染）
     def _publish_snap(self):
@@ -536,7 +578,7 @@ class App:
                 for de in os.scandir(d):
                     if de.is_file() and de.name.lower().endswith((".jpg", ".jpeg")):
                         try:
-                            out.append((de.stat().st_mtime, de.path))
+                            out.append((shot_sort_key(de.name, de.stat().st_mtime), de.path))
                         except Exception:
                             pass
             except Exception:
@@ -615,6 +657,8 @@ class App:
                lambda v: self._set_chrome(v == "机背"), ["机背", "仅液晶"], "仅液晶 = 当监视器用（F9）"),
             mk("全屏", "开" if self._is_fs() else "关",
                lambda v: self._set_fullscreen(v == "开"), ["开", "关"], "F11 切换；Esc 退出"),
+            {"label": "机身时钟对时", "value": "", "kind": "action", "act": self.sync_clock,
+             "help": "5D2 常回 2000-01-01（EXIF/回放日期会不对）；SET 对到电脑时间"},
             {"label": "查看日志", "value": "", "kind": "action", "act": self.show_log, "help": "命令输出 / 报错"},
             {"label": "关于", "value": "5D2 机背仿真", "kind": "info",
              "help": "风鸟摄影助手 · 机背按键都能用；MENU 返回实时取景"},
@@ -1359,20 +1403,25 @@ def main():
             app._press_action("shutter")
 
         def menu_probe():
+            # 只验菜单能开、能选、能进编辑态，再 MENU 退出（编辑态不提交，不改真机参数）
             app.toggle_menu()
             app._rotate(1)
             app._press_action("set")
             app._rotate(1)
-            app._press_action("set")
             app.toggle_menu()
 
         def done():
             ok = app._seq
+            dn = max(1, app._draw_n)
             print("GUI_SMOKE", "OK" if ok > 0 else "NO_FRAMES", "frames=", app._seq,
                   "shown=", app._shown_seq, "ticks=", getattr(app, "_ticks", 0),
                   "mode=", app.mode, "screen=", app._screen_px, "chrome=", app.chrome,
                   "latest=", bool(app._latest), "model=", app.status.get("cameramodel", ""),
-                  "info=", app.info_level, "filter=", app.lcd_filter)
+                  "info=", app.info_level, "filter=", app.lcd_filter,
+                  "fps=%.1f" % app._extra.get("fps", 0), "sharp=", app._extra.get("sharp"),
+                  "draw=%.1fms" % (app._draw_t / dn * 1000), "draws=", app._draw_n,
+                  "grab=%.1fms" % (app._grab_t / dn * 1000), "rend=%.1fms" % (app._rend_t / dn * 1000),
+                  "status=", {k: app.status.get(k) for k in ("shutterspeed", "aperture", "iso", "imageformat", "autoexposuremode")})
             print("LOG_TAIL:", "\n".join(list(app._log_lines)[-6:])[-500:])
             sys.stdout.flush()
             app.on_close()

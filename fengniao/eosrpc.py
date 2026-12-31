@@ -84,11 +84,23 @@ class Session:
                 err = e
         raise EosError(f"设置 {name}={value} 失败: {err}")
 
+    def sync_clock(self) -> int:
+        """把机身时钟对到电脑时间（5D2 常回 2000-01-01，EXIF / 回放日期会不对）。
+
+        坑：`datetime` 是 GP_WIDGET_DATE（type 8），python-gphoto2 不能塞 struct_time，
+        要直接塞 Unix 时间戳 int；读回来也是 int。
+        """
+        w = self.cam.get_single_config("datetime", self.ctx)
+        ts = int(time.time())
+        w.set_value(ts)
+        self.cam.set_single_config("datetime", w, self.ctx)
+        return int(self.cam.get_single_config("datetime", self.ctx).get_value())
+
     def status(self) -> dict:
         out = {}
         for name in ("cameramodel", "batterylevel", "lensname", "shutterspeed", "aperture",
                      "iso", "autoexposuremode", "exposurecompensation", "eosmoviemode",
-                     "availableshots", "shuttercounter"):
+                     "availableshots", "shuttercounter", "imageformat", "imagequality"):
             try:
                 out[name] = self.get(name)
             except Exception:
